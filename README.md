@@ -8,7 +8,7 @@ The platform connects students, cafeteria staff, kitchen teams, and administrato
 
 CollegeBites is designed around two cafeteria counters, with centralized order and kitchen management.
 
----
+--
 
 ## 🎯 Project Objectives
 
