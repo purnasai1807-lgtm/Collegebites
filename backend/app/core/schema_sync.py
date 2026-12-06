@@ -115,6 +115,8 @@ def _schema_needs_sync(insp) -> bool:
         nf_idx = {i["name"] for i in insp.get_indexes("notifications")}
         if "uq_notifications_dedup_key" not in nf_idx:
             return True
+    if not insp.has_table("automation_events"):
+        return True
     return False
 
 
@@ -144,6 +146,7 @@ def _ensure_indexes(conn: Connection, statements: Iterable[str]) -> None:
 
 
 def _apply_idempotent_ddl(target_engine: Engine) -> None:
+    from app.models.campus_ops import AutomationEvent
     from app.models.payment import PrinterDevice
 
     dialect = target_engine.dialect.name
@@ -151,6 +154,7 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
     ts_type = "TIMESTAMPTZ" if dialect == "postgresql" else "DATETIME"
 
     PrinterDevice.__table__.create(bind=target_engine, checkfirst=True)
+    AutomationEvent.__table__.create(bind=target_engine, checkfirst=True)
 
     with target_engine.begin() as conn:
         if dialect == "postgresql":

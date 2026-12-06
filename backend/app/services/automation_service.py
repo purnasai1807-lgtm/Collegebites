@@ -156,12 +156,23 @@ def get_governance_overview(db: Session) -> dict[str, Any]:
         )
         or 0
     )
+    from app.services import event_engine_service
+
+    ev_metrics = event_engine_service.get_event_metrics(db)
     return {
         "global_automation_enabled": state.global_automation_enabled,
         "emergency_disabled_at": state.emergency_disabled_at.isoformat() if state.emergency_disabled_at else None,
         "emergency_reason": state.emergency_reason,
         "pending_approvals_count": pending_count,
         "sensitive_operations_requiring_human_approval": sorted(SENSITIVE_ACTION_TYPES),
+        "event_engine": {
+            "total_events": ev_metrics["total_events"],
+            "pending_count": ev_metrics["pending_count"],
+            "retry_scheduled_count": ev_metrics["retry_scheduled_count"],
+            "dead_letter_count": ev_metrics["dead_letter_count"],
+            "processed_count": ev_metrics["processed_count"],
+            "oldest_pending_age_seconds": ev_metrics["oldest_pending_age_seconds"],
+        },
     }
 
 
@@ -329,7 +340,7 @@ def _run_safe_action(
         )
         total_esc = 0
         for c in [x for x in canteens if x is not None]:
-            res = queue_service.escalate_overdue_orders(db, c.id, actor_user_id=actor_user_id)
+            res = queue_service.escalate_overdue_orders(db, canteen_id=c.id, actor_user_id=actor_user_id)
             total_esc += int(res.get("escalated_count", 0))
         return {"escalated_orders": total_esc}
     if act == "run_reconciliation":
@@ -394,6 +405,7 @@ def execute_workflow(
     dedup_key: Optional[str] = None,
     proposed_payload: Optional[dict[str, Any]] = None,
     actor_user_id: Optional[UUID] = None,
+    enforce_cooldown: bool = False,
 ) -> dict[str, Any]:
     ensure_default_workflows(db)
     wf = db.get(AutomationWorkflow, workflow_id)
@@ -430,6 +442,19 @@ def execute_workflow(
 
     if not wf.is_enabled:
         raise HTTPException(status_code=409, detail=f"Workflow '{wf.name}' is currently disabled")
+
+    # 2b. Optional cooldown enforcement for automated/periodic triggers
+    last_run = _as_utc(wf.last_run_at)
+    if enforce_cooldown and last_run is not None:
+        cooldown_until = last_run + timedelta(minutes=max(1, int(wf.cooldown_minutes or 15)))
+        if now < cooldown_until:
+            return {
+                "cooldown_skipped": True,
+                "workflow_id": str(wf.id),
+                "workflow_name": wf.name,
+                "status": "cooldown_skipped",
+                "next_eligible_at": cooldown_until.isoformat(),
+            }
 
     # 3. Human-in-the-loop governance gate for ALL sensitive or approval-required workflows
     must_approve = bool(wf.requires_approval or wf.is_sensitive or wf.action_type in SENSITIVE_ACTION_TYPES)
@@ -561,6 +586,53 @@ def decide_execution_approval(
     db.commit()
     db.refresh(ex)
     return _serialize_execution(ex, wf.name if wf else None)
+
+
+def retry_failed_execution(
+    db: Session,
+    execution_id: UUID,
+    *,
+    actor_user_id: UUID,
+    actor_roles: set[str],
+) -> dict[str, Any]:
+    if not (actor_roles & {ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN, ROLE_CANTEEN_MANAGER}):
+        raise HTTPException(status_code=403, detail="Insufficient privileges to retry automation executions")
+    ex = db.scalar(select(AutomationExecution).where(AutomationExecution.id == execution_id).with_for_update())
+    if not ex:
+        raise HTTPException(status_code=404, detail="Automation execution not found")
+    if ex.status not in ("failed", "disabled_by_override"):
+        raise HTTPException(status_code=409, detail=f"Only failed or override-skipped executions can be retried (current: '{ex.status}')")
+    wf = db.get(AutomationWorkflow, ex.workflow_id)
+    if not wf:
+        raise HTTPException(status_code=404, detail="Associated workflow not found")
+    if wf.requires_approval or wf.is_sensitive or wf.action_type in SENSITIVE_ACTION_TYPES:
+        raise HTTPException(status_code=400, detail="Sensitive workflows require explicit approval decision rather than retry")
+    gov = get_or_create_governance_state(db)
+    if not gov.global_automation_enabled:
+        raise HTTPException(status_code=409, detail="Global emergency automation override is active; re-enable before retrying")
+    now = datetime.now(timezone.utc)
+    ex.retry_count = int(ex.retry_count or 0) + 1
+    try:
+        res = _run_safe_action(db, wf, canteen_id=ex.canteen_id or wf.canteen_id, actor_user_id=actor_user_id)
+        ex.status = "executed"
+        ex.execution_result_json = res
+        ex.error_message = None
+        ex.executed_at = now
+        wf.last_run_at = now
+    except Exception as exc:
+        ex.status = "failed"
+        ex.error_message = f"{type(exc).__name__}: {str(exc)[:300]}"
+    record_audit_log(
+        db,
+        action="automation.execution_retried",
+        entity_type="automation_execution",
+        entity_id=str(ex.id),
+        actor_user_id=actor_user_id,
+        details={"workflow_key": wf.workflow_key, "status": ex.status, "retry_count": ex.retry_count},
+    )
+    db.commit()
+    db.refresh(ex)
+    return _serialize_execution(ex, wf.name)
 
 
 def list_executions(

@@ -230,6 +230,23 @@ def scan_kitchen_qr_mark_ready(
         db.commit()
         raise HTTPException(status_code=403, detail="Staff user is not authorized for this canteen")
 
+    if order.status == "COMPLETED":
+        _log_scan(
+            order=order,
+            token_row=token_row,
+            result_code="ALREADY_COLLECTED",
+            is_valid=False,
+            details="Order already collected; Kitchen QR permanently invalidated",
+        )
+        db.commit()
+        return {
+            "valid": False,
+            "already_ready": True,
+            "result_code": "ALREADY_COLLECTED",
+            "message": f"Order {order.order_number} has already been collected.",
+            "order": serialize_order(db, order, include_kitchen_qr=True, evaluate_sla=False),
+        }
+
     if qr_rec.revoked_at is not None or order.status in ("CANCELLED", "REJECTED"):
         _log_scan(
             order=order,
@@ -261,23 +278,6 @@ def scan_kitchen_qr_mark_ready(
             "already_ready": False,
             "result_code": "PAYMENT_NOT_CONFIRMED",
             "message": "Order payment is not confirmed.",
-            "order": serialize_order(db, order, include_kitchen_qr=True, evaluate_sla=False),
-        }
-
-    if order.status == "COMPLETED":
-        _log_scan(
-            order=order,
-            token_row=token_row,
-            result_code="ALREADY_COLLECTED",
-            is_valid=False,
-            details="Order already collected; Kitchen QR permanently invalidated",
-        )
-        db.commit()
-        return {
-            "valid": False,
-            "already_ready": True,
-            "result_code": "ALREADY_COLLECTED",
-            "message": f"Order {order.order_number} has already been collected.",
             "order": serialize_order(db, order, include_kitchen_qr=True, evaluate_sla=False),
         }
 
@@ -349,6 +349,33 @@ def scan_kitchen_qr_mark_ready(
             "pickup_token": token_row.token_code if token_row else None,
             "was_delayed": bool(order.is_delayed),
         },
+    )
+    from app.services.event_engine_service import emit_event
+
+    emit_event(
+        db,
+        event_type="pickup.ready",
+        event_key=f"pickup.ready:{order.id}",
+        aggregate_type="order",
+        aggregate_id=str(order.id),
+        canteen_id=order.canteen_id,
+        correlation_id=f"order:{order.id}",
+        payload={
+            "order_id": str(order.id),
+            "order_number": order.order_number,
+            "pickup_token": token_row.token_code if token_row else None,
+            "source": "kitchen_qr",
+        },
+    )
+    emit_event(
+        db,
+        event_type="analytics.updated",
+        event_key=f"analytics.updated:ready:{order.id}",
+        aggregate_type="order",
+        aggregate_id=str(order.id),
+        canteen_id=order.canteen_id,
+        correlation_id=f"order:{order.id}",
+        payload={"order_id": str(order.id), "reason": "order_ready"},
     )
     db.commit()
     invalidate_board_and_queue(order.canteen_id)
@@ -471,6 +498,18 @@ def accept_order(db: Session, order_id: UUID, staff_user_id: UUID) -> OrderOut:
         message=f"Your order {order.order_number} has been accepted and queued for preparation.",
     )
     record_audit_log(db, action="kitchen.order_accepted", entity_type="order", entity_id=order.order_number, actor_user_id=staff_user_id)
+    from app.services.event_engine_service import emit_event
+
+    emit_event(
+        db,
+        event_type="order.prep_updated",
+        event_key=f"order.prep_updated:{order.id}:ACCEPTED",
+        aggregate_type="order",
+        aggregate_id=str(order.id),
+        canteen_id=order.canteen_id,
+        correlation_id=f"order:{order.id}",
+        payload={"order_id": str(order.id), "order_number": order.order_number, "stage": "ACCEPTED"},
+    )
     db.commit()
     db.expire_all()
     loaded = db.scalar(
@@ -500,6 +539,18 @@ def start_preparing_order(db: Session, order_id: UUID, staff_user_id: UUID) -> O
         message=f"Chefs started preparing your order {order.order_number}.",
     )
     record_audit_log(db, action="kitchen.order_preparing", entity_type="order", entity_id=order.order_number, actor_user_id=staff_user_id)
+    from app.services.event_engine_service import emit_event
+
+    emit_event(
+        db,
+        event_type="order.prep_updated",
+        event_key=f"order.prep_updated:{order.id}:PREPARING",
+        aggregate_type="order",
+        aggregate_id=str(order.id),
+        canteen_id=order.canteen_id,
+        correlation_id=f"order:{order.id}",
+        payload={"order_id": str(order.id), "order_number": order.order_number, "stage": "PREPARING"},
+    )
     db.commit()
     db.expire_all()
     loaded = db.scalar(
@@ -537,6 +588,28 @@ def mark_order_ready(db: Session, order_id: UUID, staff_user_id: UUID) -> OrderO
         logging.getLogger(__name__).warning("Queue estimate finalization failed for order %s: %s", order.order_number, exc)
 
     record_audit_log(db, action="kitchen.order_ready", entity_type="order", entity_id=order.order_number, actor_user_id=staff_user_id)
+    from app.services.event_engine_service import emit_event
+
+    emit_event(
+        db,
+        event_type="pickup.ready",
+        event_key=f"pickup.ready:{order.id}",
+        aggregate_type="order",
+        aggregate_id=str(order.id),
+        canteen_id=order.canteen_id,
+        correlation_id=f"order:{order.id}",
+        payload={"order_id": str(order.id), "order_number": order.order_number, "source": "kitchen_manual"},
+    )
+    emit_event(
+        db,
+        event_type="analytics.updated",
+        event_key=f"analytics.updated:ready:{order.id}",
+        aggregate_type="order",
+        aggregate_id=str(order.id),
+        canteen_id=order.canteen_id,
+        correlation_id=f"order:{order.id}",
+        payload={"order_id": str(order.id), "reason": "order_ready"},
+    )
     db.commit()
     invalidate_board_and_queue(order.canteen_id)
     db.expire_all()
@@ -591,6 +664,23 @@ def report_order_delay(db: Session, order_id: UUID, payload: DelayReportRequest,
         entity_id=order.order_number,
         actor_user_id=staff_user_id,
         details={"additional_minutes": payload.additional_minutes, "reason": payload.reason},
+    )
+    from app.services.event_engine_service import emit_event
+
+    emit_event(
+        db,
+        event_type="order.prep_updated",
+        event_key=f"order.prep_updated:{order.id}:DELAYED:{order.delayed_minutes}",
+        aggregate_type="order",
+        aggregate_id=str(order.id),
+        canteen_id=order.canteen_id,
+        correlation_id=f"order:{order.id}",
+        payload={
+            "order_id": str(order.id),
+            "order_number": order.order_number,
+            "stage": "DELAYED",
+            "delayed_minutes": order.delayed_minutes,
+        },
     )
     db.commit()
     invalidate_board_and_queue(order.canteen_id)

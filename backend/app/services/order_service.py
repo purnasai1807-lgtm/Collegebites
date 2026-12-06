@@ -906,6 +906,23 @@ def checkout_order(
             ip_address=ip_address,
             details={"total_amount": str(total_amount), "payment_method": payload.payment_method, "is_guest": is_guest},
         )
+        if needed_ingredients:
+            from app.services.event_engine_service import emit_event
+
+            emit_event(
+                db,
+                event_type="inventory.reserved",
+                event_key=f"inventory.reserved:{order.id}",
+                aggregate_type="order",
+                aggregate_id=str(order.id),
+                canteen_id=order.canteen_id,
+                correlation_id=f"order:{order.id}",
+                payload={
+                    "order_id": str(order.id),
+                    "order_number": order.order_number,
+                    "ingredient_count": len(needed_ingredients),
+                },
+            )
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -1093,6 +1110,39 @@ def cancel_or_reject_order(
             )
         except ImportError:
             pass
+    from app.services.event_engine_service import emit_event
+
+    emit_event(
+        db,
+        event_type="order.cancelled",
+        event_key=f"order.cancelled:{order.id}:{target_status}",
+        aggregate_type="order",
+        aggregate_id=str(order.id),
+        canteen_id=order.canteen_id,
+        correlation_id=f"order:{order.id}",
+        payload={"order_id": str(order.id), "order_number": order.order_number, "target_status": target_status},
+    )
+    if was_unpaid_pending:
+        emit_event(
+            db,
+            event_type="inventory.released",
+            event_key=f"inventory.released:cancel:{order.id}",
+            aggregate_type="order",
+            aggregate_id=str(order.id),
+            canteen_id=order.canteen_id,
+            correlation_id=f"order:{order.id}",
+            payload={"order_id": str(order.id), "reason": f"order_{target_status.lower()}"},
+        )
+    emit_event(
+        db,
+        event_type="analytics.updated",
+        event_key=f"analytics.updated:cancel:{order.id}",
+        aggregate_type="order",
+        aggregate_id=str(order.id),
+        canteen_id=order.canteen_id,
+        correlation_id=f"order:{order.id}",
+        payload={"order_id": str(order.id), "reason": f"order_{target_status.lower()}"},
+    )
     db.commit()
     db.refresh(order)
     emit_order_event_sync(str(order.canteen_id), str(order.id), f"order.{target_status.lower()}", {"status": order.status})

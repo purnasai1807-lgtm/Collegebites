@@ -14,7 +14,6 @@ import {
   LogIn,
   LogOut,
   Menu as MenuIcon,
-  Monitor,
   Package,
   QrCode,
   ShieldCheck,
@@ -74,9 +73,6 @@ const STAFF_LINKS: OpsLink[] = [
   { to: "/assistant", label: "AI Ops & Forecasting", icon: Bot, group: "Insights & Safety", roles: ["food_safety_inspector", "kitchen_staff", "inventory_manager", ...ADMIN_ROLES] },
   { to: "/food-safety", label: "Food Safety", icon: ShieldCheck, group: "Insights & Safety", roles: ["food_safety_inspector", "kitchen_staff", "inventory_manager", ...ADMIN_ROLES] },
 ];
-
-// Kiosk is gated by a college setting, not by role.
-const KIOSK_LINK: OpsLink = { to: "/kiosk", label: "Kiosk Mode", icon: Monitor, group: "Insights & Safety", roles: [] };
 
 const navLinkCls = (active: boolean) =>
   `rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
@@ -207,12 +203,12 @@ const NavbarContent: React.FC = () => {
   const isActive = (to: string) => pathname === to || pathname.startsWith(`${to}/`);
 
   const staffItems = STAFF_LINKS.filter((l) => isStaff(l.roles));
-  const opsItems = college?.kiosk_enabled ? [...staffItems, KIOSK_LINK] : staffItems;
+  const opsItems = staffItems;
   const opsGroups = OPS_GROUP_ORDER.map((group) => ({ group, items: opsItems.filter((i) => i.group === group) })).filter(
     (g) => g.items.length > 0
   );
-  // Customers (no staff links) and users with only 1-2 destinations get plain inline links instead of a dropdown.
-  const inlineOps = staffItems.length === 0 || opsItems.length <= 2;
+  // Staff roles with only 1-2 destinations get plain inline links instead of a dropdown.
+  const inlineOps = opsItems.length <= 2;
   const opsActive = opsItems.some((i) => isActive(i.to));
 
   // Close menus on navigation, outside click and Escape.

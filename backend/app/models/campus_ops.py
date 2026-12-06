@@ -269,6 +269,36 @@ class AutomationGovernanceState(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     emergency_reason: Mapped[Optional[str]] = mapped_column(String(300))
 
 
+class AutomationEvent(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Durable PostgreSQL transactional outbox for the central smart cafeteria automation engine."""
+
+    __tablename__ = "automation_events"
+    __table_args__ = (
+        Index("ix_auto_events_status_retry", "status", "next_retry_at", "created_at"),
+        Index("ix_auto_events_aggregate", "aggregate_type", "aggregate_id", "created_at"),
+        Index("ix_auto_events_canteen_type", "canteen_id", "event_type", "created_at"),
+    )
+
+    event_key: Mapped[str] = mapped_column(String(180), nullable=False, unique=True, index=True)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    aggregate_type: Mapped[str] = mapped_column(String(48), nullable=False)  # order | payment | inventory_item | canteen | system
+    aggregate_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    canteen_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("canteens.id", ondelete="SET NULL"), nullable=True, index=True)
+    correlation_id: Mapped[Optional[str]] = mapped_column(String(64), index=True)
+    causation_event_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("automation_events.id", ondelete="SET NULL"), nullable=True)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+    is_essential: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="pending", index=True)  # pending | processing | processed | retry_scheduled | dead_letter | skipped_override
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
+    next_retry_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    locked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    locked_by: Mapped[Optional[str]] = mapped_column(String(80))
+    processed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    result_json: Mapped[Optional[dict[str, Any]]] = mapped_column(JSON)
+    last_error: Mapped[Optional[str]] = mapped_column(Text)
+
+
 class SimulationScenario(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = "simulation_scenarios"
     __table_args__ = (

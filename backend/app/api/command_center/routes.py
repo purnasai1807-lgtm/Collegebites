@@ -20,7 +20,7 @@ from app.core.permissions import (
     require_roles,
     scoped_canteen_for_principal,
 )
-from app.services import automation_service, command_center_service, simulation_service
+from app.services import automation_service, command_center_service, event_engine_service, simulation_service
 
 router = APIRouter(prefix="/command-center", tags=["Autonomous Cafeteria Operations Command Center (System B)"])
 
@@ -307,6 +307,90 @@ def decide_execution(
         actor_user_id=principal.user.id,
         actor_roles=principal.roles,
     )
+
+
+@router.post("/executions/{execution_id}/retry")
+def retry_execution(
+    execution_id: UUID,
+    principal: AuthenticatedPrincipal = Depends(require_roles(*MANAGER_ROLES)),
+    db: Session = Depends(get_db),
+):
+    return automation_service.retry_failed_execution(
+        db,
+        execution_id,
+        actor_user_id=principal.user.id,
+        actor_roles=principal.roles,
+    )
+
+
+# --- Phase 2: Central Automation Event Engine (Outbox, Monitoring & Recovery) ---
+@router.get("/automation/events")
+def list_automation_events(
+    status: Optional[str] = Query(default=None),
+    event_type: Optional[str] = Query(default=None),
+    aggregate_id: Optional[str] = Query(default=None),
+    canteen_id: Optional[UUID] = Query(default=None),
+    limit: int = Query(default=80, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    principal: AuthenticatedPrincipal = Depends(require_roles(*MANAGER_ROLES)),
+    db: Session = Depends(get_db),
+):
+    eff_cid = scoped_canteen_for_principal(principal, canteen_id) if not principal.has_role(*ADMIN_ROLES) else canteen_id
+    return event_engine_service.list_events(
+        db,
+        status_filter=status,
+        event_type=event_type,
+        aggregate_id=aggregate_id,
+        canteen_id=eff_cid,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/automation/events/metrics")
+def get_automation_event_metrics(
+    canteen_id: Optional[UUID] = Query(default=None),
+    principal: AuthenticatedPrincipal = Depends(require_roles(*MANAGER_ROLES)),
+    db: Session = Depends(get_db),
+):
+    eff_cid = scoped_canteen_for_principal(principal, canteen_id) if not principal.has_role(*ADMIN_ROLES) else canteen_id
+    return event_engine_service.get_event_metrics(db, canteen_id=eff_cid)
+
+
+@router.post("/automation/events/{event_id}/retry")
+def retry_automation_event(
+    event_id: UUID,
+    principal: AuthenticatedPrincipal = Depends(require_roles(*MANAGER_ROLES)),
+    db: Session = Depends(get_db),
+):
+    return event_engine_service.retry_event_manual(db, event_id, actor_user_id=principal.user.id)
+
+
+@router.post("/automation/events/recover")
+def recover_automation_events(
+    limit: int = Query(default=25, ge=1, le=100),
+    stale_lock_seconds: int = Query(default=120, ge=10, le=3600),
+    principal: AuthenticatedPrincipal = Depends(require_roles(*MANAGER_ROLES)),
+    db: Session = Depends(get_db),
+):
+    summary = event_engine_service.recover_and_process_events(
+        db,
+        limit=limit,
+        stale_lock_seconds=stale_lock_seconds,
+        worker_id=f"manual_recovery:{principal.user.id}",
+    )
+    from app.services.audit_service import record_audit_log
+
+    record_audit_log(
+        db,
+        action="automation.events_recovery_triggered",
+        entity_type="automation_engine",
+        entity_id="outbox",
+        actor_user_id=principal.user.id,
+        details=summary,
+    )
+    db.commit()
+    return summary
 
 
 # --- Feature 13: Predictive Incident Prevention ---

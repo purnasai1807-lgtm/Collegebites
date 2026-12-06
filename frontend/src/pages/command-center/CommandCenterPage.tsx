@@ -81,8 +81,9 @@ export const CommandCenterPage: React.FC = () => {
   // Reports
   const [repPeriod, setRepPeriod] = useState<"daily" | "weekly" | "monthly">("daily");
 
-  // Governance override
+  // Governance override & event outbox filter
   const [govReason, setGovReason] = useState("");
+  const [eventStatusFilter, setEventStatusFilter] = useState("all");
   const [incResolutionMap, setIncResolutionMap] = useState<Record<string, string>>({});
 
   const qCanteen = selectedCanteenId ? `?canteen_id=${selectedCanteenId}` : "";
@@ -193,6 +194,26 @@ export const CommandCenterPage: React.FC = () => {
     queryKey: ["cc-executions"],
     enabled: tab === "reports_gov" && isManager,
     queryFn: async () => (await api.get("/command-center/executions")).data,
+  });
+
+  const { data: eventMetrics, refetch: refetchEventMetrics } = useQuery<any>({
+    queryKey: ["cc-event-metrics", selectedCanteenId],
+    enabled: tab === "reports_gov" && isManager,
+    staleTime: 10_000,
+    queryFn: async () => (await api.get(`/command-center/automation/events/metrics${qCanteen}`)).data,
+  });
+
+  const { data: automationEvents = [], refetch: refetchAutoEvents } = useQuery<any[]>({
+    queryKey: ["cc-auto-events", selectedCanteenId, eventStatusFilter],
+    enabled: tab === "reports_gov" && isManager,
+    staleTime: 10_000,
+    queryFn: async () => {
+      const qs = new URLSearchParams();
+      if (selectedCanteenId) qs.set("canteen_id", selectedCanteenId);
+      if (eventStatusFilter !== "all") qs.set("status", eventStatusFilter);
+      qs.set("limit", "40");
+      return (await api.get(`/command-center/automation/events?${qs.toString()}`)).data;
+    },
   });
 
   const downloadBlob = async (url: string, fallbackName: string) => {
@@ -1273,6 +1294,35 @@ export const CommandCenterPage: React.FC = () => {
                           {ex.status}
                         </Badge>
                       </div>
+                      {ex.error_message && (
+                        <div className="text-[11px] text-rose-700 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1 break-words">
+                          {ex.error_message}
+                        </div>
+                      )}
+                      {(ex.status === "failed" || ex.status === "disabled_by_override") && isManager && (
+                        <div className="flex gap-2 pt-1">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            disabled={busy}
+                            onClick={async () => {
+                              setBusy(true);
+                              try {
+                                await api.post(`/command-center/executions/${ex.id}/retry`);
+                                refetchExecs();
+                                refetchGov();
+                                pushToast("Workflow execution retried", "success");
+                              } catch (err) {
+                                pushToast(getApiError(err), "error");
+                              } finally {
+                                setBusy(false);
+                              }
+                            }}
+                          >
+                            <RefreshCw className="h-3 w-3" /> Retry Execution
+                          </Button>
+                        </div>
+                      )}
                       {ex.status === "pending_approval" && isManager && (
                         <div className="flex gap-2 pt-1">
                           <Button
@@ -1321,6 +1371,143 @@ export const CommandCenterPage: React.FC = () => {
               </div>
             </Card>
           </div>
+
+          {/* Phase 2: Central Automation Event Engine (Transactional Outbox & Recovery) */}
+          {isManager && (
+            <Card className="p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="font-extrabold text-slate-900 flex items-center gap-1.5">
+                    <Workflow className="h-4 w-4 text-[#76010d]" /> Central Automation Event Engine (PostgreSQL Outbox)
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Idempotent event stream coordinating payment verification, activation, tokens, counters, kitchen, pickup, inventory &amp; analytics
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Select
+                    value={eventStatusFilter}
+                    onChange={(e) => setEventStatusFilter(e.target.value)}
+                    className="w-40"
+                  >
+                    <option value="all">All Statuses</option>
+                    <option value="processed">Processed</option>
+                    <option value="pending">Pending</option>
+                    <option value="retry_scheduled">Retry Scheduled</option>
+                    <option value="dead_letter">Dead Letter</option>
+                    <option value="skipped_override">Skipped (Override)</option>
+                  </Select>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      try {
+                        const res = await api.post("/command-center/automation/events/recover?limit=50");
+                        refetchEventMetrics();
+                        refetchAutoEvents();
+                        refetchGov();
+                        pushToast(
+                          `Recovery complete: ${res.data.processed_count} processed, ${res.data.recovered_stale_locks} stale locks reclaimed`,
+                          "success"
+                        );
+                      } catch (err) {
+                        pushToast(getApiError(err), "error");
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" /> Recover &amp; Drain Outbox
+                  </Button>
+                </div>
+              </div>
+
+              {eventMetrics && (
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5">
+                    <div className="text-[11px] text-slate-500">Total Events</div>
+                    <div className="text-base font-extrabold text-slate-900">{eventMetrics.total_events}</div>
+                  </div>
+                  <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 p-2.5">
+                    <div className="text-[11px] text-emerald-700">Processed</div>
+                    <div className="text-base font-extrabold text-emerald-900">{eventMetrics.processed_count}</div>
+                  </div>
+                  <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-2.5">
+                    <div className="text-[11px] text-blue-700">Pending</div>
+                    <div className="text-base font-extrabold text-blue-900">{eventMetrics.pending_count}</div>
+                  </div>
+                  <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-2.5">
+                    <div className="text-[11px] text-amber-700">Retry Scheduled</div>
+                    <div className="text-base font-extrabold text-amber-900">{eventMetrics.retry_scheduled_count}</div>
+                  </div>
+                  <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-2.5">
+                    <div className="text-[11px] text-rose-700">Dead Letter</div>
+                    <div className="text-base font-extrabold text-rose-900">{eventMetrics.dead_letter_count}</div>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2 max-h-72 overflow-y-auto text-xs">
+                {automationEvents.length === 0 ? (
+                  <div className="text-slate-500 py-3">No automation events matching the selected filter.</div>
+                ) : (
+                  automationEvents.map((ev: any) => (
+                    <div key={ev.id} className="rounded-xl border border-slate-200 p-3 flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-0.5 min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-slate-900">{ev.event_type}</span>
+                          <Badge
+                            tone={
+                              ev.status === "processed"
+                                ? "green"
+                                : ev.status === "pending" || ev.status === "processing"
+                                ? "blue"
+                                : ev.status === "retry_scheduled" || ev.status === "skipped_override"
+                                ? "amber"
+                                : "red"
+                            }
+                          >
+                            {ev.status}
+                          </Badge>
+                          <span className="text-[11px] text-slate-500">
+                            {ev.aggregate_type}:{ev.aggregate_id.slice(0, 12)} • attempts {ev.attempts}/{ev.max_attempts}
+                          </span>
+                        </div>
+                        {ev.last_error && (
+                          <div className="text-[11px] text-rose-700 truncate">{ev.last_error}</div>
+                        )}
+                      </div>
+                      {ev.status !== "processed" && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              await api.post(`/command-center/automation/events/${ev.id}/retry`);
+                              refetchEventMetrics();
+                              refetchAutoEvents();
+                              refetchGov();
+                              pushToast(`Retried ${ev.event_type}`, "success");
+                            } catch (err) {
+                              pushToast(getApiError(err), "error");
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          <RefreshCw className="h-3 w-3" /> Retry
+                        </Button>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
+            </Card>
+          )}
 
           {/* Feature 18: Automated Daily / Weekly / Monthly Operations Reports */}
           <Card className="p-5 space-y-3">

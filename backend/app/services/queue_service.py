@@ -623,7 +623,7 @@ def sweep_active_order_sla_deadlines(
             else list(db.scalars(select(Canteen.id).where(Canteen.is_active.is_(True))).all())
         )
         for cid in target_cids:
-            esc = escalate_overdue_orders(db, cid, actor_user_id=actor_user_id)
+            esc = escalate_overdue_orders(db, canteen_id=cid, actor_user_id=actor_user_id)
             escalated_total += int(esc.get("escalated_count", 0))
     except Exception:
         pass

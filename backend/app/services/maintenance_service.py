@@ -112,6 +112,13 @@ def run_scheduled_maintenance(
 
     sla_sweep_stats = sweep_active_order_sla_deadlines(db)
     print_recovery_stats = process_retryable_network_print_jobs(db)
+    from app.services import event_engine_service
+
+    event_recovery_stats = event_engine_service.recover_and_process_events(
+        db,
+        limit=50,
+        worker_id=f"maintenance:{trigger}",
+    )
     backup_stats = backup_service.run_scheduled_backup_if_due(db, trigger="cron")
     from app.services import command_center_service, menu_service
 
@@ -139,6 +146,9 @@ def run_scheduled_maintenance(
             "sla_checked_orders": sla_sweep_stats.get("checked_orders", 0),
             "sla_events_triggered": sla_sweep_stats.get("events_triggered", 0),
             "print_jobs_recovered": print_recovery_stats.get("completed", 0),
+            "automation_events_processed": event_recovery_stats.get("processed_count", 0),
+            "automation_events_stale_reclaimed": event_recovery_stats.get("recovered_stale_locks", 0),
+            "automation_events_dead_lettered": event_recovery_stats.get("dead_letter_count", 0),
             "backup_ran": backup_stats.get("ran", False),
             "daily_closing_ran": daily_closing_stats.get("ran", False),
             "popularity_items_updated": popularity_updated,
@@ -156,6 +166,7 @@ def run_scheduled_maintenance(
         "reconciled_discrepancies": reconcil_stats["discrepancy_count"],
         "sla_sweep": sla_sweep_stats,
         "print_recovery": print_recovery_stats,
+        "automation_event_recovery": event_recovery_stats,
         "backup_status": backup_stats,
         "daily_closing_status": daily_closing_stats,
         "popularity_items_updated": popularity_updated,

@@ -127,6 +127,21 @@ async def lifespan(_app: FastAPI):
             ensure_production_schema(engine)
         except Exception as exc:
             perf_logger.warning("Cold-start schema sync check failed: %s", exc)
+        try:
+            from app.services.event_engine_service import recover_and_process_events
+
+            with SessionLocal() as recovery_db:
+                rec = recover_and_process_events(
+                    recovery_db,
+                    limit=15,
+                    stale_lock_seconds=120,
+                    worker_id="startup_recovery",
+                    prune_processed_days=None,
+                )
+                if rec.get("recovered_stale_locks") or rec.get("claimed_count"):
+                    perf_logger.info("Startup automation recovery completed: %s", rec)
+        except Exception as exc:
+            perf_logger.warning("Startup automation recovery skipped: %s", exc)
     try:
         limiter_tok = anyio.to_thread.current_default_thread_limiter()
         limiter_tok.total_tokens = max(40, int(settings.ANYIO_THREADPOOL_TOKENS))

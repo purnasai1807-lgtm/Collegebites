@@ -188,7 +188,7 @@ def get_unified_operational_intelligence(db: Session, *, canteen_id: Optional[UU
     open_discrepancies = int(
         db.scalar(
             select(func.count(PaymentReconciliation.id)).where(
-                PaymentReconciliation.status.in_(("open", "mismatch", "pending_review"))
+                PaymentReconciliation.status.in_(("discrepancy", "open", "mismatch", "pending_review"))
             )
         )
         or 0
@@ -679,7 +679,7 @@ def run_root_cause_investigation(
         disc = list(
             db.scalars(
                 select(PaymentReconciliation)
-                .where(PaymentReconciliation.status.in_(("open", "mismatch", "pending_review")))
+                .where(PaymentReconciliation.status.in_(("discrepancy", "open", "mismatch", "pending_review")))
                 .limit(20)
             ).all()
         )

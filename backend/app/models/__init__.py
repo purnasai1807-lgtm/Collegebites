@@ -144,6 +144,7 @@ from app.models.enterprise import (
 )
 from app.models.campus_ops import (
     AcademicTimetableSlot,
+    AutomationEvent,
     AutomationExecution,
     AutomationGovernanceState,
     AutomationWorkflow,
@@ -317,6 +318,7 @@ __all__ = [
     "AutomationWorkflow",
     "AutomationExecution",
     "AutomationGovernanceState",
+    "AutomationEvent",
     "SimulationScenario",
     "OperationalReportRecord",
 ]

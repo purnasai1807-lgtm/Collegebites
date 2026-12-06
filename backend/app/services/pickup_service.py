@@ -146,7 +146,7 @@ def verify_pickup(db: Session, payload: PickupVerifyRequest, staff_user_id: UUID
             )
         token_hash = sha256_hex(raw_token)
         qr_rec = db.scalar(select(OrderQRCode).where(OrderQRCode.token_hash == token_hash))
-        if not qr_rec or qr_rec.revoked_at is not None or (qr_rec.expires_at and qr_rec.expires_at <= datetime.now(timezone.utc)):
+        if not qr_rec:
             _log_verification(
                 db,
                 order=None,
@@ -158,7 +158,7 @@ def verify_pickup(db: Session, payload: PickupVerifyRequest, staff_user_id: UUID
                 presented=presented,
                 result_code="INVALID_QR",
                 is_valid=False,
-                details="QR token not found, revoked, or expired",
+                details="QR token not found",
             )
             return PickupVerifyResponse(
                 valid=False,
@@ -172,6 +172,37 @@ def verify_pickup(db: Session, payload: PickupVerifyRequest, staff_user_id: UUID
             .where(Order.id == qr_rec.order_id)
         )
         token_row = db.get(PickupToken, qr_rec.pickup_token_id)
+        is_completed_order = bool(
+            order
+            and (
+                order.status == "COMPLETED"
+                or db.scalar(select(OrderHandoverRecord.id).where(OrderHandoverRecord.order_id == order.id)) is not None
+            )
+        )
+        is_cancelled_order = bool(order and order.status in ("CANCELLED", "REJECTED"))
+        if not is_completed_order and not is_cancelled_order and (
+            qr_rec.revoked_at is not None
+            or (qr_rec.expires_at and qr_rec.expires_at <= datetime.now(timezone.utc))
+        ):
+            _log_verification(
+                db,
+                order=None,
+                token_row=None,
+                staff_user_id=staff_user_id,
+                canteen_id=payload.canteen_id,
+                counter_id=payload.counter_id,
+                method=method,
+                presented=presented,
+                result_code="INVALID_QR",
+                is_valid=False,
+                details="QR token revoked or expired",
+            )
+            return PickupVerifyResponse(
+                valid=False,
+                can_handover=False,
+                result_code="INVALID_QR",
+                message="QR code is invalid, expired, or revoked.",
+            )
 
     elif payload.pickup_token:
         method = "manual_token"
@@ -380,6 +411,33 @@ def confirm_handover(db: Session, payload: HandoverConfirmRequest, staff_user_id
         entity_id=order.order_number,
         actor_user_id=staff_user_id,
         details={"pickup_token": token_row.token_code, "method": payload.verification_method},
+    )
+    from app.services.event_engine_service import emit_event
+
+    emit_event(
+        db,
+        event_type="order.completed",
+        event_key=f"order.completed:{order.id}",
+        aggregate_type="order",
+        aggregate_id=str(order.id),
+        canteen_id=order.canteen_id,
+        correlation_id=f"order:{order.id}",
+        payload={
+            "order_id": str(order.id),
+            "order_number": order.order_number,
+            "pickup_token": token_row.token_code,
+            "counter_id": str(order.counter_id),
+        },
+    )
+    emit_event(
+        db,
+        event_type="analytics.updated",
+        event_key=f"analytics.updated:completed:{order.id}",
+        aggregate_type="order",
+        aggregate_id=str(order.id),
+        canteen_id=order.canteen_id,
+        correlation_id=f"order:{order.id}",
+        payload={"order_id": str(order.id), "reason": "order_completed"},
     )
     try:
         db.commit()

@@ -309,6 +309,113 @@ def _finalize_confirmed_payment(
             },
         )
         token_code_val = token.token_code
+
+        # Transactional central automation outbox chain (committed atomically with payment & order)
+        from app.services.event_engine_service import emit_event
+
+        corr_id = f"order:{order.id}"
+        ev_pay, _ = emit_event(
+            db,
+            event_type="payment.verified",
+            event_key=f"payment.verified:{payment.id}",
+            aggregate_type="payment",
+            aggregate_id=str(payment.id),
+            canteen_id=order.canteen_id,
+            correlation_id=corr_id,
+            payload={
+                "order_id": str(order.id),
+                "order_number": order.order_number,
+                "payment_id": str(payment.id),
+                "amount": str(payment.amount),
+                "method": payment.method,
+            },
+        )
+        ev_act, _ = emit_event(
+            db,
+            event_type="order.activated",
+            event_key=f"order.activated:{order.id}",
+            aggregate_type="order",
+            aggregate_id=str(order.id),
+            canteen_id=order.canteen_id,
+            correlation_id=corr_id,
+            causation_event_id=ev_pay.id,
+            payload={
+                "order_id": str(order.id),
+                "order_number": order.order_number,
+                "pickup_token": token_code_val,
+                "status": order.status,
+            },
+        )
+        emit_event(
+            db,
+            event_type="token.generated",
+            event_key=f"token.generated:{order.id}",
+            aggregate_type="order",
+            aggregate_id=str(order.id),
+            canteen_id=order.canteen_id,
+            correlation_id=corr_id,
+            causation_event_id=ev_act.id,
+            payload={
+                "order_id": str(order.id),
+                "order_number": order.order_number,
+                "pickup_token": token_code_val,
+                "counter_id": str(order.counter_id) if order.counter_id else None,
+            },
+        )
+        if order.counter_id is not None:
+            emit_event(
+                db,
+                event_type="counter.assigned",
+                event_key=f"counter.assigned:{order.id}:{order.counter_id}",
+                aggregate_type="order",
+                aggregate_id=str(order.id),
+                canteen_id=order.canteen_id,
+                correlation_id=corr_id,
+                causation_event_id=ev_act.id,
+                payload={
+                    "order_id": str(order.id),
+                    "order_number": order.order_number,
+                    "counter_id": str(order.counter_id),
+                },
+            )
+        emit_event(
+            db,
+            event_type="kitchen.dispatched",
+            event_key=f"kitchen.dispatched:{order.id}",
+            aggregate_type="order",
+            aggregate_id=str(order.id),
+            canteen_id=order.canteen_id,
+            correlation_id=corr_id,
+            causation_event_id=ev_act.id,
+            payload={
+                "order_id": str(order.id),
+                "order_number": order.order_number,
+                "pickup_token": token_code_val,
+                "kitchen_print_job_id": str(kitchen_print_job.id) if kitchen_print_job else None,
+            },
+        )
+        emit_event(
+            db,
+            event_type="inventory.consumed",
+            event_key=f"inventory.consumed:{order.id}",
+            aggregate_type="order",
+            aggregate_id=str(order.id),
+            canteen_id=order.canteen_id,
+            correlation_id=corr_id,
+            causation_event_id=ev_act.id,
+            payload={"order_id": str(order.id), "order_number": order.order_number},
+        )
+        emit_event(
+            db,
+            event_type="analytics.updated",
+            event_key=f"analytics.updated:order_paid:{order.id}",
+            aggregate_type="order",
+            aggregate_id=str(order.id),
+            canteen_id=order.canteen_id,
+            correlation_id=corr_id,
+            causation_event_id=ev_pay.id,
+            payload={"order_id": str(order.id), "reason": "payment_verified"},
+        )
         db.commit()
         invalidate_board_and_queue(canteen_id_val)
     except IntegrityError:
@@ -906,6 +1013,29 @@ def mark_payment_failed(db: Session, *, order: Order, payment: Payment, reason: 
             status="FAILED",
             raw_summary={"reason": reason},
         )
+    )
+    from app.services.event_engine_service import emit_event
+
+    if was_pending:
+        emit_event(
+            db,
+            event_type="inventory.released",
+            event_key=f"inventory.released:pay_fail:{order.id}:{payment.id}",
+            aggregate_type="order",
+            aggregate_id=str(order.id),
+            canteen_id=order.canteen_id,
+            correlation_id=f"order:{order.id}",
+            payload={"order_id": str(order.id), "reason": "payment_failed"},
+        )
+    emit_event(
+        db,
+        event_type="analytics.updated",
+        event_key=f"analytics.updated:pay_fail:{payment.id}",
+        aggregate_type="payment",
+        aggregate_id=str(payment.id),
+        canteen_id=order.canteen_id,
+        correlation_id=f"order:{order.id}",
+        payload={"order_id": str(order.id), "reason": "payment_failed"},
     )
     db.commit()
     try:
