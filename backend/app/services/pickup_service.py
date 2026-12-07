@@ -1,9 +1,11 @@
-from datetime import date, datetime, timezone
+import re
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
+from urllib.parse import unquote
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
@@ -12,7 +14,7 @@ from app.core.security import sha256_hex, verify_signed_kitchen_qr_token_format,
 from app.core.time_utils import today_college
 from app.models.auth import User
 from app.models.college import Canteen, Counter, KitchenStation
-from app.models.order import Order, OrderItem, SlotReservation
+from app.models.order import Order, OrderItem, OrderStatusHistory, SlotReservation
 from app.models.payment import (
     OrderHandoverRecord,
     OrderQRCode,
@@ -25,6 +27,7 @@ from app.schemas.operations import (
     HandoverConfirmRequest,
     OperationalTokenBoardResponse,
     OperationalTokenCard,
+    PickupQRExtendRequest,
     PickupVerifyRequest,
     PickupVerifyResponse,
     PublicBoardCounterColumn,
@@ -36,11 +39,31 @@ from app.schemas.operations import (
 from app.services import security_service
 from app.services.audit_service import record_audit_log
 from app.services.order_service import transition_order_status
+from app.services.token_service import compute_effective_qr_expiry, is_pickup_qr_expired
 from app.websockets import emit_order_event_sync
+
+_SIGNED_CB_TOKEN_RE = re.compile(r"(CB(?:QR|K)\.[A-Za-z0-9_-]+\.[0-9a-fA-F]+)")
+
+
+def _looks_like_qr_payload(val: Optional[str]) -> bool:
+    if not val:
+        return False
+    decoded = unquote(val.strip())
+    upper = decoded.upper()
+    return (
+        "CBQR." in upper
+        or "CBK." in upper
+        or "#TOKEN=" in upper
+        or "?TOKEN=" in upper
+        or "/PICKUP/VERIFY" in upper
+    )
 
 
 def _extract_qr_token(raw_payload: str) -> str:
-    txt = raw_payload.strip()
+    txt = unquote((raw_payload or "").strip()).strip().strip("\"'")
+    match = _SIGNED_CB_TOKEN_RE.search(txt)
+    if match:
+        return match.group(1)
     if "#token=" in txt:
         return txt.split("#token=", 1)[1].split("&", 1)[0].strip()
     if "token=" in txt:
@@ -97,12 +120,21 @@ def verify_pickup(db: Session, payload: PickupVerifyRequest, staff_user_id: UUID
     """
     order: Optional[Order] = None
     token_row: Optional[PickupToken] = None
+    qr_rec: Optional[OrderQRCode] = None
     method = "qr_scan"
     presented = ""
+    now = datetime.now(timezone.utc)
 
-    if payload.qr_payload:
+    # Auto-promote CBQR / CBK payloads even if scanned while the UI was on Token or Order mode
+    effective_qr_payload = payload.qr_payload
+    if not effective_qr_payload and _looks_like_qr_payload(payload.pickup_token):
+        effective_qr_payload = payload.pickup_token
+    elif not effective_qr_payload and _looks_like_qr_payload(payload.order_number):
+        effective_qr_payload = payload.order_number
+
+    if effective_qr_payload:
         method = "qr_scan"
-        raw_token = _extract_qr_token(payload.qr_payload)
+        raw_token = _extract_qr_token(effective_qr_payload)
         presented = raw_token
         if verify_signed_kitchen_qr_token_format(raw_token):
             _log_verification(
@@ -121,6 +153,7 @@ def verify_pickup(db: Session, payload: PickupVerifyRequest, staff_user_id: UUID
             return PickupVerifyResponse(
                 valid=False,
                 can_handover=False,
+                verification_status="INVALID",
                 result_code="WRONG_QR_TYPE",
                 message="This is a Kitchen QR (CBK). Ask the customer to show their Pickup QR code.",
             )
@@ -141,6 +174,7 @@ def verify_pickup(db: Session, payload: PickupVerifyRequest, staff_user_id: UUID
             return PickupVerifyResponse(
                 valid=False,
                 can_handover=False,
+                verification_status="INVALID",
                 result_code="INVALID_QR",
                 message="Invalid or tampered QR code.",
             )
@@ -163,8 +197,9 @@ def verify_pickup(db: Session, payload: PickupVerifyRequest, staff_user_id: UUID
             return PickupVerifyResponse(
                 valid=False,
                 can_handover=False,
+                verification_status="INVALID",
                 result_code="INVALID_QR",
-                message="QR code is invalid, expired, or revoked.",
+                message="QR code is invalid or was replaced.",
             )
         order = db.scalar(
             select(Order)
@@ -172,18 +207,28 @@ def verify_pickup(db: Session, payload: PickupVerifyRequest, staff_user_id: UUID
             .where(Order.id == qr_rec.order_id)
         )
         token_row = db.get(PickupToken, qr_rec.pickup_token_id)
-        is_completed_order = bool(
-            order
-            and (
-                order.status == "COMPLETED"
-                or db.scalar(select(OrderHandoverRecord.id).where(OrderHandoverRecord.order_id == order.id)) is not None
+        if not order:
+            _log_verification(
+                db,
+                order=None,
+                token_row=token_row,
+                staff_user_id=staff_user_id,
+                canteen_id=payload.canteen_id,
+                counter_id=payload.counter_id,
+                method=method,
+                presented=presented,
+                result_code="ORDER_NOT_FOUND",
+                is_valid=False,
+                details="Order record missing for QR code",
             )
-        )
-        is_cancelled_order = bool(order and order.status in ("CANCELLED", "REJECTED"))
-        if not is_completed_order and not is_cancelled_order and (
-            qr_rec.revoked_at is not None
-            or (qr_rec.expires_at and qr_rec.expires_at <= datetime.now(timezone.utc))
-        ):
+            return PickupVerifyResponse(
+                valid=False,
+                can_handover=False,
+                verification_status="ORDER_NOT_FOUND",
+                result_code="ORDER_NOT_FOUND",
+                message="No matching order exists for this QR record.",
+            )
+        if qr_rec.order_id != order.id or (token_row and token_row.order_id != order.id):
             _log_verification(
                 db,
                 order=None,
@@ -195,13 +240,40 @@ def verify_pickup(db: Session, payload: PickupVerifyRequest, staff_user_id: UUID
                 presented=presented,
                 result_code="INVALID_QR",
                 is_valid=False,
-                details="QR token revoked or expired",
+                details="QR token binding mismatch with order or pickup token",
             )
             return PickupVerifyResponse(
                 valid=False,
                 can_handover=False,
+                verification_status="INVALID",
                 result_code="INVALID_QR",
-                message="QR code is invalid, expired, or revoked.",
+                message="QR code does not match a valid order binding.",
+            )
+        is_completed_order = bool(
+            order.status == "COMPLETED"
+            or db.scalar(select(OrderHandoverRecord.id).where(OrderHandoverRecord.order_id == order.id)) is not None
+        )
+        is_cancelled_order = bool(order.status in ("CANCELLED", "REJECTED"))
+        if not is_completed_order and not is_cancelled_order and qr_rec.revoked_at is not None:
+            _log_verification(
+                db,
+                order=None,
+                token_row=None,
+                staff_user_id=staff_user_id,
+                canteen_id=payload.canteen_id,
+                counter_id=payload.counter_id,
+                method=method,
+                presented=presented,
+                result_code="INVALID_QR",
+                is_valid=False,
+                details="QR token administratively revoked",
+            )
+            return PickupVerifyResponse(
+                valid=False,
+                can_handover=False,
+                verification_status="INVALID",
+                result_code="INVALID_QR",
+                message="QR code has been revoked by canteen administration.",
             )
 
     elif payload.pickup_token:
@@ -229,6 +301,8 @@ def verify_pickup(db: Session, payload: PickupVerifyRequest, staff_user_id: UUID
                 .options(selectinload(Order.items).selectinload(OrderItem.customizations))
                 .where(Order.id == token_row.order_id)
             )
+            if order:
+                qr_rec = db.scalar(select(OrderQRCode).where(OrderQRCode.order_id == order.id))
     elif payload.order_number:
         method = "order_number"
         presented = payload.order_number.strip().upper()
@@ -239,6 +313,7 @@ def verify_pickup(db: Session, payload: PickupVerifyRequest, staff_user_id: UUID
         )
         if order:
             token_row = db.scalar(select(PickupToken).where(PickupToken.order_id == order.id))
+            qr_rec = db.scalar(select(OrderQRCode).where(OrderQRCode.order_id == order.id))
     else:
         raise HTTPException(status_code=400, detail="Provide qr_payload, pickup_token, or order_number")
 
@@ -252,19 +327,21 @@ def verify_pickup(db: Session, payload: PickupVerifyRequest, staff_user_id: UUID
             counter_id=payload.counter_id,
             method=method,
             presented=presented,
-            result_code="INVALID_QR",
+            result_code="ORDER_NOT_FOUND",
             is_valid=False,
             details="No matching order found",
         )
         return PickupVerifyResponse(
             valid=False,
             can_handover=False,
-            result_code="INVALID_QR",
-            message="Order or token not found.",
+            verification_status="ORDER_NOT_FOUND",
+            result_code="ORDER_NOT_FOUND",
+            message="No matching order or pickup token exists.",
         )
 
     canteen = db.get(Canteen, order.canteen_id)
-    counter = db.get(Counter, order.counter_id)
+    counter = db.get(Counter, order.counter_id) if order.counter_id else None
+    eff_qr_expires = compute_effective_qr_expiry(order, qr_rec)
     items_list = [
         {
             "item_name": it.item_name,
@@ -276,7 +353,16 @@ def verify_pickup(db: Session, payload: PickupVerifyRequest, staff_user_id: UUID
         for it in order.items
     ]
 
-    def _resp(valid: bool, can_handover: bool, code: str, msg: str, prev_ho: Optional[datetime] = None) -> PickupVerifyResponse:
+    def _resp(
+        valid: bool,
+        can_handover: bool,
+        v_status: str,
+        code: str,
+        msg: str,
+        *,
+        prev_ho: Optional[datetime] = None,
+        can_extend: bool = False,
+    ) -> PickupVerifyResponse:
         _log_verification(
             db,
             order=order,
@@ -293,6 +379,7 @@ def verify_pickup(db: Session, payload: PickupVerifyRequest, staff_user_id: UUID
         return PickupVerifyResponse(
             valid=valid,
             can_handover=can_handover,
+            verification_status=v_status,
             result_code=code,
             message=msg,
             order_id=order.id,
@@ -304,36 +391,250 @@ def verify_pickup(db: Session, payload: PickupVerifyRequest, staff_user_id: UUID
             counter_id=order.counter_id,
             counter_name=counter.name if counter else None,
             previous_handover_at=prev_ho,
-            items=items_list if valid or code in ("ORDER_NOT_READY", "WRONG_COUNTER", "ALREADY_COLLECTED") else [],
+            qr_expires_at=eff_qr_expires,
+            qr_extended_until=qr_rec.extended_until if qr_rec else None,
+            qr_extension_reason=qr_rec.extension_reason if qr_rec else None,
+            is_kitchen_delayed=bool(order.is_delayed or (order.delayed_minutes or 0) > 0),
+            can_extend_qr=can_extend,
+            items=(
+                items_list
+                if valid or code in ("ORDER_NOT_READY", "WRONG_COUNTER", "ALREADY_COLLECTED", "EXPIRED")
+                else []
+            ),
         )
 
     if order.status in ("CANCELLED", "REJECTED"):
-        return _resp(False, False, "CANCELLED_OR_REJECTED", f"Order has been {order.status.lower()}. Reject pickup.")
+        return _resp(
+            False,
+            False,
+            "INVALID",
+            "CANCELLED_OR_REJECTED",
+            f"Order has been {order.status.lower()}. Reject pickup.",
+        )
 
-    if order.payment_status != "CONFIRMED":
-        return _resp(False, False, "PAYMENT_NOT_CONFIRMED", "Payment is not confirmed. Reject pickup.")
+    verified_pay = db.scalar(select(Payment.id).where(Payment.order_id == order.id, Payment.status == "CONFIRMED"))
+    if order.payment_status != "CONFIRMED" or not verified_pay:
+        return _resp(
+            False,
+            False,
+            "PAYMENT_FAILED",
+            "PAYMENT_FAILED",
+            "Payment is not verified for this order. Reject pickup.",
+        )
 
     existing_ho = db.scalar(select(OrderHandoverRecord).where(OrderHandoverRecord.order_id == order.id))
     if order.status == "COMPLETED" or existing_ho:
         prev_time = existing_ho.handed_over_at if existing_ho else order.completed_at
-        return _resp(False, False, "ALREADY_COLLECTED", "Order already collected. Duplicate handover rejected.", prev_ho=prev_time)
+        return _resp(
+            False,
+            False,
+            "ALREADY_COLLECTED",
+            "ALREADY_COLLECTED",
+            "Order has already been handed over. Duplicate collection blocked.",
+            prev_ho=prev_time,
+        )
+
+    if qr_rec and qr_rec.revoked_at is not None:
+        return _resp(
+            False,
+            False,
+            "INVALID",
+            "INVALID_QR",
+            "Pickup QR has been revoked by canteen administration.",
+        )
 
     if payload.canteen_id and payload.canteen_id != order.canteen_id:
-        return _resp(False, False, "WRONG_CANTEEN", f"Wrong canteen. Order belongs to {canteen.name if canteen else 'another canteen'}.")
+        return _resp(
+            False,
+            False,
+            "WRONG_CANTEEN",
+            "WRONG_CANTEEN",
+            f"Wrong canteen. Order belongs to {canteen.name if canteen else 'another canteen'}.",
+        )
 
     if payload.counter_id and payload.counter_id != order.counter_id:
-        return _resp(False, False, "WRONG_COUNTER", f"Wrong counter. Direct customer to {counter.name if counter else 'assigned counter'}.")
+        return _resp(
+            False,
+            False,
+            "WRONG_COUNTER",
+            "WRONG_COUNTER",
+            f"Wrong counter. Direct customer to {counter.name if counter else 'assigned counter'}.",
+        )
 
     if order.status != "READY":
-        return _resp(False, False, "ORDER_NOT_READY", f"Food is still being prepared (status: {order.status}).")
+        return _resp(
+            False,
+            False,
+            "NOT_READY",
+            "ORDER_NOT_READY",
+            f"Order is still being prepared (status: {order.status}). Collection is blocked until READY.",
+        )
 
-    return _resp(True, True, "VALID_ORDER", "Verified! Ready for food handover.")
+    if is_pickup_qr_expired(order, qr_rec, now=now):
+        return _resp(
+            False,
+            False,
+            "EXPIRED",
+            "EXPIRED",
+            "QR 30-minute validity period has ended. Verify customer identity and grant an authorized delay extension with a reason to proceed.",
+            can_extend=True,
+        )
+
+    return _resp(True, True, "VALID", "VALID_ORDER", "Order verified and READY for pickup handover.")
+
+
+def extend_order_pickup_qr(
+    db: Session,
+    *,
+    order_id: UUID,
+    payload: PickupQRExtendRequest,
+    staff_user_id: UUID,
+    scoped_canteen_id: Optional[UUID] = None,
+    scoped_counter_id: Optional[UUID] = None,
+) -> PickupVerifyResponse:
+    """
+    Authorized delay/extension mechanism for late pickups or kitchen delays beyond 30 minutes.
+    Preserves cryptographic QR binding, enforces canteen/counter RBAC, and records the staff actor and reason.
+    """
+    order = db.scalar(
+        select(Order)
+        .options(selectinload(Order.items).selectinload(OrderItem.customizations))
+        .where(Order.id == order_id)
+        .with_for_update()
+    )
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if scoped_canteen_id and order.canteen_id != scoped_canteen_id:
+        raise HTTPException(status_code=403, detail="Not authorized for this canteen")
+    eff_counter_lock = scoped_counter_id or payload.counter_id
+    if scoped_counter_id and order.counter_id != scoped_counter_id:
+        counter = db.get(Counter, order.counter_id) if order.counter_id else None
+        raise HTTPException(
+            status_code=409,
+            detail=f"Wrong counter. Order belongs to {counter.name if counter else 'another counter'}",
+        )
+    if order.payment_status != "CONFIRMED":
+        raise HTTPException(status_code=409, detail="Cannot extend QR for an unpaid order")
+    existing_ho = db.scalar(select(OrderHandoverRecord).where(OrderHandoverRecord.order_id == order.id))
+    if order.status == "COMPLETED" or existing_ho:
+        raise HTTPException(status_code=409, detail="Order has already been collected")
+    if order.status in ("CANCELLED", "REJECTED"):
+        raise HTTPException(status_code=409, detail=f"Cannot extend QR for {order.status.lower()} order")
+
+    qr_rec = db.scalar(select(OrderQRCode).where(OrderQRCode.order_id == order.id).with_for_update())
+    if not qr_rec:
+        raise HTTPException(status_code=404, detail="Pickup QR record not found for order")
+    if qr_rec.revoked_at is not None:
+        raise HTTPException(status_code=409, detail="Revoked QR cannot be extended; reissue a replacement QR instead")
+
+    token_row = db.scalar(select(PickupToken).where(PickupToken.order_id == order.id))
+    now = datetime.now(timezone.utc)
+    cur_eff = compute_effective_qr_expiry(order, qr_rec) or now
+    new_until = max(now, cur_eff) + timedelta(minutes=int(payload.additional_minutes))
+    clean_reason = payload.reason.strip()
+
+    qr_rec.extended_until = new_until
+    if order.status == "READY" or qr_rec.expires_at is not None:
+        qr_rec.expires_at = new_until
+    qr_rec.extension_reason = clean_reason
+    qr_rec.extended_by_user_id = staff_user_id
+    qr_rec.extension_count = int(qr_rec.extension_count or 0) + 1
+
+    db.add(
+        OrderStatusHistory(
+            order_id=order.id,
+            from_status=order.status,
+            to_status=order.status,
+            changed_by_user_id=staff_user_id,
+            reason=f"Pickup QR extended +{payload.additional_minutes}m: {clean_reason}"[:255],
+            metadata_json={
+                "event": "pickup_qr_extended",
+                "additional_minutes": payload.additional_minutes,
+                "extended_until": new_until.isoformat(),
+            },
+        )
+    )
+    db.add(
+        QRVerificationEvent(
+            order_id=order.id,
+            pickup_token_id=token_row.id if token_row else None,
+            staff_user_id=staff_user_id,
+            canteen_id=order.canteen_id,
+            counter_id=eff_counter_lock or order.counter_id,
+            verification_method="qr_extension",
+            presented_code_masked=token_row.token_code if token_row else order.order_number,
+            result_code="QR_EXTENDED",
+            is_valid=True,
+            details=f"Extended +{payload.additional_minutes}m: {clean_reason}"[:255],
+        )
+    )
+    record_audit_log(
+        db,
+        action="pickup.qr_extended",
+        entity_type="order",
+        entity_id=order.order_number,
+        actor_user_id=staff_user_id,
+        details={
+            "pickup_token": token_row.token_code if token_row else None,
+            "additional_minutes": payload.additional_minutes,
+            "extended_until": new_until.isoformat(),
+            "reason": clean_reason,
+            "extension_count": qr_rec.extension_count,
+        },
+    )
+    db.commit()
+    emit_order_event_sync(
+        str(order.canteen_id),
+        str(order.id),
+        "order.qr_extended",
+        {"extended_until": new_until.isoformat(), "reason": clean_reason},
+    )
+
+    canteen = db.get(Canteen, order.canteen_id)
+    counter = db.get(Counter, order.counter_id) if order.counter_id else None
+    items_list = [
+        {
+            "item_name": it.item_name,
+            "variant_name": it.variant_name,
+            "quantity": it.quantity,
+            "special_instructions": it.special_instructions,
+            "customizations": [f"{c.option_name}: {c.option_value}" for c in it.customizations],
+        }
+        for it in order.items
+    ]
+    is_ready_now = order.status == "READY"
+    return PickupVerifyResponse(
+        valid=is_ready_now,
+        can_handover=is_ready_now,
+        verification_status="VALID" if is_ready_now else "NOT_READY",
+        result_code="VALID_ORDER" if is_ready_now else "ORDER_NOT_READY",
+        message=(
+            f"QR extended by +{payload.additional_minutes} min ({clean_reason}). Verified & READY for handover."
+            if is_ready_now
+            else f"QR extended by +{payload.additional_minutes} min ({clean_reason}). Waiting for kitchen READY status."
+        ),
+        order_id=order.id,
+        order_number=order.order_number,
+        pickup_token=token_row.token_code if token_row else None,
+        order_status=order.status,
+        payment_status=order.payment_status,
+        canteen_name=canteen.name if canteen else None,
+        counter_id=order.counter_id,
+        counter_name=counter.name if counter else None,
+        qr_expires_at=new_until,
+        qr_extended_until=new_until,
+        qr_extension_reason=clean_reason,
+        is_kitchen_delayed=bool(order.is_delayed or (order.delayed_minutes or 0) > 0),
+        can_extend_qr=False,
+        items=items_list,
+    )
 
 
 def confirm_handover(db: Session, payload: HandoverConfirmRequest, staff_user_id: UUID) -> OrderHandoverRecord:
     """
     Atomically confirm food handover.
-    Prevents concurrent or duplicate handover using SELECT ... FOR UPDATE and unique DB constraint.
+    Prevents concurrent or duplicate handover using SELECT ... FOR UPDATE, atomic conditional
+    status transition (`WHERE status = 'READY'`), and unique DB constraint `uq_handover_order_once`.
     """
     order = db.scalar(select(Order).where(Order.id == payload.order_id).with_for_update())
     if not order:
@@ -381,9 +682,42 @@ def confirm_handover(db: Session, payload: HandoverConfirmRequest, staff_user_id
         raise HTTPException(status_code=409, detail="Pickup token missing for order")
 
     now = datetime.now(timezone.utc)
-    transition_order_status(db, order, "COMPLETED", actor_user_id=staff_user_id, reason="Food handed over at pickup counter")
-    token_row.status = "HANDED_OVER"
     qr_rec = db.scalar(select(OrderQRCode).where(OrderQRCode.order_id == order.id).with_for_update())
+    if qr_rec and qr_rec.revoked_at is not None:
+        raise HTTPException(status_code=409, detail="Pickup QR has been revoked; handover blocked")
+    if is_pickup_qr_expired(order, qr_rec, now=now):
+        raise HTTPException(
+            status_code=409,
+            detail="QR validity period has ended. Record an authorized delay extension with a reason before handover.",
+        )
+
+    # Atomic conditional state claim guaranteeing at-most-once READY -> COMPLETED across concurrent requests
+    claim_res = db.execute(
+        update(Order)
+        .where(
+            Order.id == order.id,
+            Order.status == "READY",
+            Order.payment_status == "CONFIRMED",
+        )
+        .values(status="COMPLETED", completed_at=now, updated_at=now)
+    )
+    if (claim_res.rowcount or 0) != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Order has already been collected; duplicate handover rejected")
+
+    order.status = "COMPLETED"
+    order.completed_at = now
+    db.add(
+        OrderStatusHistory(
+            order_id=order.id,
+            from_status="READY",
+            to_status="COMPLETED",
+            changed_by_user_id=staff_user_id,
+            reason="Food handed over at pickup counter",
+            metadata_json={"verification_method": payload.verification_method},
+        )
+    )
+    token_row.status = "HANDED_OVER"
     if qr_rec:
         if qr_rec.kitchen_qr_used_at is None:
             qr_rec.kitchen_qr_used_at = now

@@ -30,7 +30,8 @@ class PickupVerifyRequest(BaseModel):
 class PickupVerifyResponse(BaseModel):
     valid: bool
     can_handover: bool
-    result_code: str  # VALID_ORDER | INVALID_QR | PAYMENT_NOT_CONFIRMED | ORDER_NOT_READY | ALREADY_COLLECTED | WRONG_COUNTER | WRONG_CANTEEN | CANCELLED_OR_REJECTED
+    verification_status: str = "INVALID"  # VALID | NOT_READY | EXPIRED | ALREADY_COLLECTED | INVALID | PAYMENT_FAILED | ORDER_NOT_FOUND | WRONG_COUNTER | WRONG_CANTEEN | CANCELLED
+    result_code: str  # VALID_ORDER | ORDER_NOT_READY | EXPIRED | ALREADY_COLLECTED | INVALID_QR | WRONG_QR_TYPE | PAYMENT_FAILED | ORDER_NOT_FOUND | WRONG_COUNTER | WRONG_CANTEEN | CANCELLED_OR_REJECTED
     message: str
     order_id: Optional[UUID] = None
     order_number: Optional[str] = None
@@ -41,7 +42,18 @@ class PickupVerifyResponse(BaseModel):
     counter_id: Optional[UUID] = None
     counter_name: Optional[str] = None
     previous_handover_at: Optional[datetime] = None
+    qr_expires_at: Optional[datetime] = None
+    qr_extended_until: Optional[datetime] = None
+    qr_extension_reason: Optional[str] = None
+    is_kitchen_delayed: bool = False
+    can_extend_qr: bool = False
     items: list[dict[str, Any]] = []
+
+
+class PickupQRExtendRequest(BaseModel):
+    additional_minutes: int = Field(default=15, ge=5, le=120)
+    reason: str = Field(min_length=4, max_length=255)
+    counter_id: Optional[UUID] = None
 
 
 class HandoverConfirmRequest(BaseModel):

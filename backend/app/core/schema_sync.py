@@ -54,6 +54,12 @@ _REQUIRED_QR_COLS = (
     "kitchen_qr_payload_encoded",
     "kitchen_qr_used_at",
     "kitchen_qr_scanned_by_user_id",
+    "issued_at",
+    "valid_until",
+    "extended_until",
+    "extension_reason",
+    "extended_by_user_id",
+    "extension_count",
 )
 
 
@@ -274,7 +280,7 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
                     )
                 )
 
-        # 4. Sync order_qr_codes separate Kitchen QR columns (migration 2a3b4c5d6e7f)
+        # 4. Sync order_qr_codes separate Kitchen QR + validity/extension columns (migrations 2a3b4c5d6e7f & 6e7f8a9b0c1d)
         if insp.has_table("order_qr_codes"):
             qr_cols = {c["name"] for c in insp.get_columns("order_qr_codes")}
             qr_col_defs: list[tuple[str, str]] = [
@@ -282,6 +288,12 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
                 ("kitchen_qr_payload_encoded", "VARCHAR(512)"),
                 ("kitchen_qr_used_at", ts_type),
                 ("kitchen_qr_scanned_by_user_id", f"{uuid_type} REFERENCES users(id) ON DELETE SET NULL"),
+                ("issued_at", ts_type),
+                ("valid_until", ts_type),
+                ("extended_until", ts_type),
+                ("extension_reason", "VARCHAR(255)"),
+                ("extended_by_user_id", f"{uuid_type} REFERENCES users(id) ON DELETE SET NULL"),
+                ("extension_count", "INTEGER NOT NULL DEFAULT 0"),
             ]
             for col_name, col_def in qr_col_defs:
                 if col_name not in qr_cols:
@@ -295,6 +307,24 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
                     "CREATE UNIQUE INDEX IF NOT EXISTS ix_order_qr_codes_kitchen_qr_token_hash ON order_qr_codes (kitchen_qr_token_hash)",
                 ],
             )
+            if dialect == "postgresql":
+                conn.execute(
+                    text(
+                        """
+                        UPDATE order_qr_codes AS q
+                        SET
+                            issued_at = COALESCE(q.issued_at, o.confirmed_at, q.created_at),
+                            valid_until = COALESCE(
+                                q.valid_until,
+                                o.prep_deadline_at,
+                                COALESCE(o.confirmed_at, q.created_at) + INTERVAL '30 minutes'
+                            )
+                        FROM orders AS o
+                        WHERE o.id = q.order_id
+                          AND (q.issued_at IS NULL OR q.valid_until IS NULL)
+                        """
+                    )
+                )
 
         # 5. Sync College Owner role, permission & analytics indexes (migration 3b4c5d6e7f8a)
         if insp.has_table("orders"):

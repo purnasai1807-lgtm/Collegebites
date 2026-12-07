@@ -1,6 +1,6 @@
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Html5Qrcode } from "html5-qrcode";
+import { Html5Qrcode, Html5QrcodeSupportedFormats } from "html5-qrcode";
 import { QRCodeSVG } from "qrcode.react";
 import { AlertTriangle, Camera, CheckCircle2, Clock, Printer, QrCode, Search, Star, Trash2, Volume2, VolumeX, XCircle } from "lucide-react";
 import { api, getApiError } from "../../api/client";
@@ -61,6 +61,7 @@ export const KitchenDisplayPage: React.FC = () => {
   } | null>(null);
   const qrInputRef = useRef<HTMLInputElement | null>(null);
   const qrCameraRef = useRef<Html5Qrcode | null>(null);
+  const qrCameraDecodeLockRef = useRef<boolean>(false);
   const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [delayModalOrder, setDelayModalOrder] = useState<Order | null>(null);
   const [delayMins, setDelayMins] = useState(10);
@@ -255,40 +256,84 @@ export const KitchenDisplayPage: React.FC = () => {
     }
   };
 
-  const startKitchenCamera = () => {
-    setQrCameraActive(true);
-    setTimeout(async () => {
+  const stopKitchenCamera = async () => {
+    const inst = qrCameraRef.current;
+    qrCameraRef.current = null;
+    if (inst) {
       try {
-        const html5Qr = new Html5Qrcode("cb-kitchen-qr-reader");
-        qrCameraRef.current = html5Qr;
-        await html5Qr.start(
-          { facingMode: "environment" },
-          { fps: 10, qrbox: { width: 220, height: 220 } },
-          async (decodedText) => {
-            try {
-              await html5Qr.stop();
-            } catch {
-              // ignore stop race
-            }
-            setQrCameraActive(false);
-            void submitKitchenQrScan(decodedText);
-          },
-          () => {}
-        );
+        if (inst.isScanning) {
+          await inst.stop();
+        }
       } catch {
-        setQrCameraActive(false);
-        pushToast("Camera unavailable; use USB QR scanner or paste Kitchen QR.", "error");
+        // ignore
       }
-    }, 100);
+      try {
+        inst.clear();
+      } catch {
+        // ignore
+      }
+    }
+    qrCameraDecodeLockRef.current = false;
+    setQrCameraActive(false);
   };
 
-  const stopKitchenCamera = async () => {
+  const startKitchenCamera = async () => {
+    await stopKitchenCamera();
+    setQrCameraActive(true);
+    qrCameraDecodeLockRef.current = false;
+    await new Promise((resolve) => window.requestAnimationFrame(() => window.setTimeout(resolve, 40)));
     try {
-      await qrCameraRef.current?.stop();
+      let cams: Array<{ id: string; label?: string }> = [];
+      try {
+        cams = await Html5Qrcode.getCameras();
+      } catch {
+        cams = [];
+      }
+      const html5Qr = new Html5Qrcode("cb-kitchen-qr-reader", {
+        formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+        experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+        verbose: false,
+      });
+      qrCameraRef.current = html5Qr;
+      const rearCam = cams.find((c) => /back|rear|environment/i.test(c.label || ""))?.id;
+      const targets: Array<string | MediaTrackConstraints> = [];
+      if (rearCam) targets.push(rearCam);
+      targets.push({ facingMode: "environment" });
+      if (cams[0]?.id && cams[0].id !== rearCam) targets.push(cams[0].id);
+      targets.push({ facingMode: "user" });
+
+      const cfg = {
+        fps: 12,
+        qrbox: (vw: number, vh: number) => {
+          const edge = Math.max(130, Math.min(240, Math.floor(Math.min(vw || 220, vh || 220) * 0.78)));
+          return { width: edge, height: edge };
+        },
+      };
+      const onDecoded = (decodedText: string) => {
+        if (qrCameraDecodeLockRef.current) return;
+        const clean = (decodedText || "").trim();
+        if (!clean) return;
+        qrCameraDecodeLockRef.current = true;
+        void stopKitchenCamera().then(() => {
+          void submitKitchenQrScan(clean);
+        });
+      };
+
+      let started = false;
+      for (const target of targets) {
+        try {
+          await html5Qr.start(target, cfg, onDecoded, () => {});
+          started = true;
+          break;
+        } catch {
+          // try next camera constraint
+        }
+      }
+      if (!started) throw new Error("No camera available");
     } catch {
-      // ignore
+      await stopKitchenCamera();
+      pushToast("Camera unavailable or permission denied; use USB QR scanner or paste Kitchen QR.", "error");
     }
-    setQrCameraActive(false);
   };
 
   const submitDelay = async (e: React.FormEvent) => {
@@ -584,9 +629,14 @@ export const KitchenDisplayPage: React.FC = () => {
               )}
             </form>
           </div>
-          {qrCameraActive && (
-            <div id="cb-kitchen-qr-reader" className="mt-3 max-w-xs overflow-hidden rounded-xl border border-slate-300" />
-          )}
+          <div
+            id="cb-kitchen-qr-reader"
+            className={
+              qrCameraActive
+                ? "mt-3 min-h-[220px] max-w-xs overflow-hidden rounded-xl border-2 border-[#76010d] bg-slate-950"
+                : "hidden"
+            }
+          />
           {lastQrResult && (
             <div
               className={`mt-3 flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold ${
@@ -734,7 +784,7 @@ export const KitchenDisplayPage: React.FC = () => {
                         </div>
                         {o.kitchen_qr_payload && (
                           <div className="flex flex-col items-center rounded-xl border border-slate-200 bg-white p-2 shrink-0">
-                            <QRCodeSVG value={o.kitchen_qr_payload} size={82} level="M" />
+                            <QRCodeSVG value={o.kitchen_qr_payload} size={92} level="M" includeMargin={true} />
                             <span className="mt-1 text-[9px] font-extrabold uppercase tracking-wide text-[#76010d]">
                               Kitchen QR
                             </span>

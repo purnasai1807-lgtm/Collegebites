@@ -317,6 +317,10 @@ def scan_kitchen_qr_mark_ready(
     qr_rec.kitchen_qr_used_at = now
     qr_rec.kitchen_qr_scanned_by_user_id = staff_user_id
 
+    from app.services.token_service import sync_qr_validity_on_order_ready
+
+    sync_qr_validity_on_order_ready(db, order, actor_user_id=staff_user_id, now=now)
+
     _log_scan(
         order=order,
         token_row=token_row,
@@ -573,6 +577,10 @@ def mark_order_ready(db: Session, order_id: UUID, staff_user_id: UUID) -> OrderO
         raise HTTPException(status_code=404, detail="Order not found")
     transition_order_status(db, order, "READY", actor_user_id=staff_user_id, reason="Order ready for pickup")
 
+    from app.services.token_service import sync_qr_validity_on_order_ready
+
+    sync_qr_validity_on_order_ready(db, order, actor_user_id=staff_user_id)
+
     try:
         from app.services.notification_service import notify_order_ready
         notify_order_ready(db, order)
@@ -638,6 +646,16 @@ def report_order_delay(db: Session, order_id: UUID, payload: DelayReportRequest,
     order.delay_reason = payload.reason
     base_pickup = order.estimated_pickup_at or datetime.now(timezone.utc)
     order.estimated_pickup_at = base_pickup + timedelta(minutes=payload.additional_minutes)
+
+    from app.services.token_service import record_kitchen_delay_qr_extension
+
+    record_kitchen_delay_qr_extension(
+        db,
+        order,
+        additional_minutes=payload.additional_minutes,
+        reason=payload.reason,
+        actor_user_id=staff_user_id,
+    )
     db.add(
         OrderStatusHistory(
             order_id=order.id,

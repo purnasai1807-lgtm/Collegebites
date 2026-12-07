@@ -135,14 +135,18 @@ const OwnerSessionGuard: React.FC<{ children: React.ReactNode }> = ({ children }
 
 const RequireRole: React.FC<{ allowed: string[]; children: React.ReactNode }> = ({ allowed, children }) => {
   const user = useAppStore((s) => s.user);
+  const location = useLocation();
   if (!user) {
+    const returnTarget = `${location.pathname}${location.search}${location.hash}`;
+    const loginHref =
+      returnTarget && returnTarget !== "/" ? `/login?redirect=${encodeURIComponent(returnTarget)}` : "/login";
     return (
       <div className="mx-auto max-w-md px-4 py-14">
         <Card className="p-6 text-center space-y-3">
           <BrandLogo size="md" className="mx-auto" />
           <div className="text-lg font-extrabold text-slate-900">Staff Sign-In Required</div>
           <p className="text-xs text-slate-500">Sign in with an authorized campus staff account to access this workspace.</p>
-          <Link to="/login">
+          <Link to={loginHref}>
             <Button variant="primary" size="sm">Sign In</Button>
           </Link>
         </Card>

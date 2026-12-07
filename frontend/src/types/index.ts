@@ -248,6 +248,13 @@ export interface Order {
   pickup_token_code?: string | null;
   qr_verification_path?: string | null;
   qr_token_raw?: string | null;
+  qr_verification_token?: string | null;
+  qr_issued_at?: string | null;
+  qr_expires_at?: string | null;
+  qr_extended_until?: string | null;
+  qr_extension_reason?: string | null;
+  qr_is_expired?: boolean;
+  qr_remaining_seconds?: number | null;
   kitchen_qr_payload?: string | null;
   guest_access_token?: string | null;
   razorpay_order_id?: string | null;

@@ -196,6 +196,13 @@ class OrderOut(ORMModel):
     pickup_token_code: Optional[str] = None
     qr_verification_path: Optional[str] = None
     qr_token_raw: Optional[str] = None
+    qr_verification_token: Optional[str] = None
+    qr_issued_at: Optional[datetime] = None
+    qr_expires_at: Optional[datetime] = None
+    qr_extended_until: Optional[datetime] = None
+    qr_extension_reason: Optional[str] = None
+    qr_is_expired: bool = False
+    qr_remaining_seconds: Optional[int] = None
     kitchen_qr_payload: Optional[str] = None
     guest_access_token: Optional[str] = None
     razorpay_order_id: Optional[str] = None

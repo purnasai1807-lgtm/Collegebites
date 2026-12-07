@@ -170,12 +170,19 @@ def revoke_or_reissue_order_qr(
         raise HTTPException(status_code=404, detail="Order QR not found")
 
     if payload.reissue:
+        from datetime import timedelta
+
+        now_utc = datetime.now(timezone.utc)
         raw_qr, tok_hash = generate_signed_qr_token()
         vpath = f"/pickup/verify#token={raw_qr}"
-        qr_url = f"{settings.PUBLIC_BASE_URL.rstrip('/')}{vpath}"
+        qr_url = f"{settings.public_frontend_url.rstrip('/')}{vpath}"
         qr_row.token_hash = tok_hash
         qr_row.verification_path = vpath
         qr_row.qr_payload_encoded = qr_url
+        qr_row.issued_at = now_utc
+        qr_row.valid_until = now_utc + timedelta(minutes=30)
+        if order.status == "READY":
+            qr_row.expires_at = qr_row.valid_until
         qr_row.revoked_at = None
         qr_row.revocation_reason = f"Reissued: {payload.reason}"
         receipt = db.scalar(select(Receipt).where(Receipt.order_id == order.id))

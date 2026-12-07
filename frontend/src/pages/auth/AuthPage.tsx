@@ -23,6 +23,9 @@ const DEMO_USERS = import.meta.env.DEV
 export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }> = ({ initialMode = "login" }) => {
   const [searchParams] = useSearchParams();
   const urlToken = searchParams.get("token") || "";
+  const rawRedirect = searchParams.get("redirect") || "";
+  const safeRedirect =
+    rawRedirect.startsWith("/") && !rawRedirect.startsWith("//") ? rawRedirect : undefined;
   const [mode, setMode] = useState<"login" | "register">(initialMode === "register" ? "register" : "login");
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
@@ -86,7 +89,7 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (mode === "login") {
-      await doLogin(identifier, password);
+      await doLogin(identifier, password, safeRedirect);
       return;
     }
     setLoading(true);

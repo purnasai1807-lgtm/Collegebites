@@ -266,8 +266,13 @@ export const ReceiptSlip: React.FC<ReceiptSlipProps> = ({
         <div className="my-3 flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 py-3">
           <div className="text-[11px] font-bold tracking-widest text-slate-500">PICKUP TOKEN</div>
           <div className="my-1 text-4xl font-black tracking-wider text-slate-900">{receipt.pickup_token}</div>
-          <div className="rounded-lg bg-white p-2 border border-slate-200">
-            <QRCodeSVG value={receipt.qr_payload} size={paperSize === "58mm" ? 110 : 136} level="M" includeMargin={false} />
+          <div className="rounded-lg bg-white p-2.5 border border-slate-200">
+            <QRCodeSVG
+              value={receipt.qr_payload}
+              size={paperSize === "58mm" ? 132 : 168}
+              level="M"
+              includeMargin={true}
+            />
           </div>
         </div>
 

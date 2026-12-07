@@ -1,7 +1,19 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Html5Qrcode } from "html5-qrcode";
-import { AlertTriangle, Camera, CheckCircle2, QrCode, ShieldAlert, XCircle } from "lucide-react";
+import { Html5Qrcode, Html5QrcodeSupportedFormats } from "html5-qrcode";
+import {
+  AlertTriangle,
+  Camera,
+  CameraOff,
+  CheckCircle2,
+  Clock,
+  QrCode,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck,
+  XCircle,
+} from "lucide-react";
 import { api, getApiError } from "../../api/client";
 import { useRealtimeSync } from "../../hooks/useRealtimeSync";
 import { useAppStore } from "../../store/useAppStore";
@@ -10,9 +22,67 @@ import { BrandLogo } from "../../components/branding/BrandLogo";
 import { Badge, Button, Card, Input, Select, useToast } from "../../components/ui/Primitives";
 import { RealtimeStatusBadge } from "../../components/ui/RealtimeStatusBadge";
 
+interface CameraDeviceOption {
+  id: string;
+  label: string;
+}
+
+export function isLikelyOrderQrPayload(value: string): boolean {
+  const trimmed = value.trim();
+  const upper = trimmed.toUpperCase();
+  return (
+    upper.startsWith("CBQR.") ||
+    upper.startsWith("CBK.") ||
+    upper.includes("#TOKEN=") ||
+    upper.includes("?TOKEN=") ||
+    upper.includes("/PICKUP/VERIFY")
+  );
+}
+
+export function formatVerificationHeadline(result: any): {
+  badgeLabel: string;
+  title: string;
+  tone: "emerald" | "amber" | "red";
+} {
+  const status = String(result?.verification_status || "").toUpperCase();
+  const code = String(result?.result_code || "").toUpperCase();
+  if (result?.can_handover || status === "VALID" || code === "VALID_ORDER") {
+    return { badgeLabel: "VALID", title: "Order Verified & Ready for Pickup", tone: "emerald" };
+  }
+  if (code === "COLLECTED" || code === "COMPLETED") {
+    return { badgeLabel: "COLLECTED", title: "Handover Completed", tone: "emerald" };
+  }
+  if (status === "NOT_READY" || code === "ORDER_NOT_READY") {
+    return { badgeLabel: "NOT_READY", title: "Order Still Being Prepared — Collection Blocked", tone: "amber" };
+  }
+  if (status === "EXPIRED" || code === "EXPIRED") {
+    return { badgeLabel: "EXPIRED", title: "QR 30-Minute Validity Ended", tone: "amber" };
+  }
+  if (status === "WRONG_COUNTER" || code === "WRONG_COUNTER") {
+    return { badgeLabel: "WRONG_COUNTER", title: "Assigned to Another Counter", tone: "amber" };
+  }
+  if (status === "WRONG_CANTEEN" || code === "WRONG_CANTEEN") {
+    return { badgeLabel: "WRONG_CANTEEN", title: "Order Belongs to Another Canteen", tone: "red" };
+  }
+  if (status === "ALREADY_COLLECTED" || code === "ALREADY_COLLECTED") {
+    return { badgeLabel: "ALREADY_COLLECTED", title: "Order Already Handed Over — Duplicate Blocked", tone: "red" };
+  }
+  if (status === "PAYMENT_FAILED" || code === "PAYMENT_FAILED" || code === "PAYMENT_NOT_CONFIRMED") {
+    return { badgeLabel: "PAYMENT_FAILED", title: "Payment Not Verified — Reject Pickup", tone: "red" };
+  }
+  if (status === "ORDER_NOT_FOUND" || code === "ORDER_NOT_FOUND") {
+    return { badgeLabel: "ORDER_NOT_FOUND", title: "No Matching Order Found", tone: "red" };
+  }
+  if (code === "WRONG_QR_TYPE") {
+    return { badgeLabel: "INVALID", title: "Wrong QR Type (Kitchen QR Scanned)", tone: "red" };
+  }
+  return { badgeLabel: "INVALID", title: "Invalid or Revoked QR Code", tone: "red" };
+}
+
 export const PickupScannerPage: React.FC = () => {
   const { pushToast } = useToast();
   const qc = useQueryClient();
+  const location = useLocation();
   const { user, selectedCanteenId } = useAppStore();
 
   const { data: canteens = [] } = useQuery<Canteen[]>({
@@ -73,8 +143,17 @@ export const PickupScannerPage: React.FC = () => {
   const [result, setResult] = useState<any>(null);
   const [mealPlanResult, setMealPlanResult] = useState<any>(null);
   const [cameraActive, setCameraActive] = useState(false);
+  const [cameraStarting, setCameraStarting] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [cameraDevices, setCameraDevices] = useState<CameraDeviceOption[]>([]);
+  const [selectedCameraId, setSelectedCameraId] = useState<string>("");
+  const [extendMinutes, setExtendMinutes] = useState<number>(15);
+  const [extendReason, setExtendReason] = useState<string>("Kitchen preparation delay — verified customer at counter");
   const [busy, setBusy] = useState(false);
+
   const scannerRef = useRef<Html5Qrcode | null>(null);
+  const cameraDecodeLockRef = useRef<boolean>(false);
+  const lastScanGuardRef = useRef<{ key: string; at: number }>({ key: "", at: 0 });
   const scannerInputRef = useRef<HTMLInputElement | null>(null);
 
   const runMealPlanEligibilityCheck = async (rawCode: string) => {
@@ -121,121 +200,269 @@ export const PickupScannerPage: React.FC = () => {
     }
   };
 
-  const runVerification = async (payload: { qr_payload?: string; pickup_token?: string; order_number?: string }) => {
-    const rawQr = (payload.qr_payload || payload.pickup_token || "").trim();
-    if (
-      verifyMode === "meal_plan" ||
-      rawQr.startsWith("COLLEGEBITES:MEALPLAN:") ||
-      rawQr.toUpperCase().startsWith("CBMP-") ||
-      rawQr.toUpperCase().startsWith("MPS-")
-    ) {
-      await runMealPlanEligibilityCheck(rawQr);
-      return;
-    }
-    setBusy(true);
-    setMealPlanResult(null);
-    if (payload.qr_payload) setLastMethod("qr_scan");
-    else if (payload.pickup_token) setLastMethod("manual_token");
-    else if (payload.order_number) setLastMethod("order_number");
-    try {
-      const res = await api.post("/pickup/verify", {
-        ...payload,
-        canteen_id: activeCanteenId || null,
-        counter_id: effectiveCounterId || null,
-      });
-      setResult(res.data);
-    } catch (err) {
-      pushToast(getApiError(err, "Verification error"), "error");
-    } finally {
-      setBusy(false);
-      setTimeout(() => scannerInputRef.current?.focus(), 60);
-    }
-  };
+  const runVerification = useCallback(
+    async (
+      payload: { qr_payload?: string; pickup_token?: string; order_number?: string },
+      options?: { bypassDebounce?: boolean }
+    ) => {
+      const candidateRaw = (payload.qr_payload || payload.pickup_token || payload.order_number || "").trim();
+      if (!candidateRaw) return;
 
+      const upper = candidateRaw.toUpperCase();
+      if (
+        verifyMode === "meal_plan" ||
+        upper.startsWith("COLLEGEBITES:MEALPLAN:") ||
+        upper.startsWith("CBMP-") ||
+        upper.startsWith("MPS-")
+      ) {
+        await runMealPlanEligibilityCheck(candidateRaw);
+        return;
+      }
+
+      // Prevent accidental rapid double-scans of the identical QR/token within 2 seconds
+      const now = Date.now();
+      const dedupeKey = `${activeCanteenId}|${effectiveCounterId}|${candidateRaw}`;
+      if (
+        !options?.bypassDebounce &&
+        lastScanGuardRef.current.key === dedupeKey &&
+        now - lastScanGuardRef.current.at < 2000
+      ) {
+        return;
+      }
+      lastScanGuardRef.current = { key: dedupeKey, at: now };
+
+      // Always route CBQR / CBK / URL token payloads to qr_payload regardless of active tab
+      const normalizedPayload: { qr_payload?: string; pickup_token?: string; order_number?: string } =
+        isLikelyOrderQrPayload(candidateRaw)
+          ? { qr_payload: candidateRaw }
+          : payload;
+
+      setBusy(true);
+      setMealPlanResult(null);
+      if (normalizedPayload.qr_payload) setLastMethod("qr_scan");
+      else if (normalizedPayload.pickup_token) setLastMethod("manual_token");
+      else if (normalizedPayload.order_number) setLastMethod("order_number");
+
+      try {
+        const res = await api.post("/pickup/verify", {
+          ...normalizedPayload,
+          canteen_id: activeCanteenId || null,
+          counter_id: effectiveCounterId || null,
+        });
+        setResult(res.data);
+      } catch (err) {
+        pushToast(getApiError(err, "Verification error"), "error");
+      } finally {
+        setBusy(false);
+        setTimeout(() => scannerInputRef.current?.focus(), 60);
+      }
+    },
+    [activeCanteenId, effectiveCounterId, pushToast, verifyMode]
+  );
+
+  // Support scanning customer QR directly via smartphone native camera -> /pickup/verify#token=CBQR...
   useEffect(() => {
-    const hash = window.location.hash || "";
-    const qs = new URLSearchParams(window.location.search);
+    const hash = location.hash || window.location.hash || "";
+    const qs = new URLSearchParams(location.search || window.location.search);
     const hashMatch = hash.match(/token=([^&]+)/);
     const rawTok = (hashMatch ? decodeURIComponent(hashMatch[1]) : "") || qs.get("token") || "";
-    if (rawTok) {
-      setVerifyMode("qr");
-      setManualInput(rawTok);
-      void runVerification({ qr_payload: rawTok });
+    if (!rawTok) return;
+
+    void runVerification({ qr_payload: rawTok }, { bypassDebounce: true });
+    // Clear one-time scanned token from URL bar so browser refresh does not re-verify a stale token
+    if (typeof window !== "undefined" && window.history?.replaceState) {
+      const cleanUrl = window.location.pathname;
+      window.history.replaceState(null, "", cleanUrl);
     }
-  }, []);
+  }, [location.hash, location.search, runVerification]);
 
-  const startCamera = () => {
-    setCameraActive(true);
-    setTimeout(async () => {
+  const stopCamera = useCallback(async () => {
+    const instance = scannerRef.current;
+    scannerRef.current = null;
+    if (instance) {
       try {
-        const html5Qr = new Html5Qrcode("cb-qr-reader");
-        scannerRef.current = html5Qr;
-        await html5Qr.start(
-          { facingMode: "environment" },
-          { fps: 10, qrbox: { width: 240, height: 240 } },
-          async (decodedText) => {
-            try {
-              await html5Qr.stop();
-            } catch {
-              // ignore stop race
-            }
-            setCameraActive(false);
-            void runVerification({ qr_payload: decodedText });
-          },
-          () => {}
-        );
+        if (instance.isScanning) {
+          await instance.stop();
+        }
       } catch {
-        setCameraActive(false);
-        pushToast("Camera unavailable; use manual QR/Token lookup.", "error");
+        // ignore stop race
       }
-    }, 100);
-  };
-
-  const stopCamera = async () => {
-    try {
-      await scannerRef.current?.stop();
-    } catch {
-      // ignore
+      try {
+        instance.clear();
+      } catch {
+        // ignore clear race
+      }
     }
     setCameraActive(false);
-  };
+    setCameraStarting(false);
+    cameraDecodeLockRef.current = false;
+  }, []);
+
+  const startCamera = useCallback(
+    async (overrideCameraId?: string) => {
+      setCameraError(null);
+      if (typeof window !== "undefined" && !window.isSecureContext && window.location.hostname !== "localhost") {
+        setCameraError("Camera access requires HTTPS. Open CollegeBites over HTTPS or use USB / manual token entry.");
+        return;
+      }
+      if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+        setCameraError("Browser camera API is unavailable on this device. Use a USB QR scanner or enter the token below.");
+        return;
+      }
+
+      await stopCamera();
+      setCameraStarting(true);
+      setCameraActive(true);
+      cameraDecodeLockRef.current = false;
+
+      // Allow React to reveal #cb-qr-reader with non-zero layout dimensions before Html5Qrcode attaches
+      await new Promise((resolve) => window.requestAnimationFrame(() => window.setTimeout(resolve, 40)));
+
+      try {
+        let discovered: CameraDeviceOption[] = [];
+        try {
+          const cams = await Html5Qrcode.getCameras();
+          discovered = (cams || []).map((c, idx) => ({
+            id: c.id,
+            label: c.label || `Camera ${idx + 1}`,
+          }));
+          setCameraDevices(discovered);
+        } catch {
+          // Proceed to facingMode constraints if device enumeration requires stream open first
+        }
+
+        const preferredDevice =
+          overrideCameraId ||
+          selectedCameraId ||
+          discovered.find((c) => /back|rear|environment/i.test(c.label))?.id ||
+          "";
+        if (preferredDevice && !selectedCameraId) {
+          setSelectedCameraId(preferredDevice);
+        }
+
+        const html5Qr = new Html5Qrcode("cb-qr-reader", {
+          formatsToSupport: [Html5QrcodeSupportedFormats.QR_CODE],
+          experimentalFeatures: { useBarCodeDetectorIfSupported: true },
+          verbose: false,
+        });
+        scannerRef.current = html5Qr;
+
+        const scanConfig = {
+          fps: 12,
+          qrbox: (viewfinderWidth: number, viewfinderHeight: number) => {
+            const minDim = Math.min(viewfinderWidth || 240, viewfinderHeight || 240);
+            const edge = Math.max(130, Math.min(260, Math.floor(minDim * 0.78)));
+            return { width: edge, height: edge };
+          },
+          aspectRatio: 1.0,
+        };
+
+        const onDecoded = (decodedText: string) => {
+          if (cameraDecodeLockRef.current) return;
+          const clean = (decodedText || "").trim();
+          if (!clean) return;
+          cameraDecodeLockRef.current = true;
+          void stopCamera().then(() => {
+            void runVerification({ qr_payload: clean }, { bypassDebounce: true });
+          });
+        };
+
+        // Multi-tier camera fallback: explicit device -> rear environment -> first enumerated webcam -> front user
+        const candidateTargets: Array<string | MediaTrackConstraints> = [];
+        if (preferredDevice) candidateTargets.push(preferredDevice);
+        candidateTargets.push({ facingMode: "environment" });
+        if (discovered[0]?.id && discovered[0].id !== preferredDevice) {
+          candidateTargets.push(discovered[0].id);
+        }
+        candidateTargets.push({ facingMode: "user" });
+
+        let started = false;
+        let lastErr: unknown = null;
+        for (const target of candidateTargets) {
+          try {
+            await html5Qr.start(target, scanConfig, onDecoded, () => {});
+            started = true;
+            break;
+          } catch (err) {
+            lastErr = err;
+          }
+        }
+        if (!started) {
+          throw lastErr || new Error("Unable to initialize camera stream");
+        }
+        setCameraStarting(false);
+      } catch (err: any) {
+        await stopCamera();
+        const errName = String(err?.name || err?.message || "");
+        if (/NotAllowedError|PermissionDenied|permission/i.test(errName)) {
+          setCameraError(
+            "Camera permission was denied. Allow camera access in your browser site settings, then click Open Camera Scanner again."
+          );
+        } else if (/NotFoundError|DevicesNotFound|no camera/i.test(errName)) {
+          setCameraError("No camera was found on this device. Connect a webcam/USB QR scanner or enter the Pickup Token manually.");
+        } else if (/NotReadableError|TrackStartError|in use/i.test(errName)) {
+          setCameraError("Camera is currently busy in another app or tab. Close other camera apps and retry.");
+        } else {
+          setCameraError("Could not start camera scanner. Use USB QR scanner or manual Pickup Token lookup below.");
+        }
+        pushToast("Camera scanner unavailable — see guidance or use manual token fallback.", "error");
+      }
+    },
+    [pushToast, runVerification, selectedCameraId, stopCamera]
+  );
 
   useEffect(() => {
     return () => {
-      scannerRef.current?.stop().catch(() => {});
+      void stopCamera();
     };
-  }, []);
+  }, [stopCamera]);
 
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     const raw = manualInput.trim();
     if (!raw) return;
     setManualInput("");
-    if (verifyMode === "meal_plan") {
+
+    const upper = raw.toUpperCase();
+    if (
+      verifyMode === "meal_plan" ||
+      upper.startsWith("COLLEGEBITES:MEALPLAN:") ||
+      upper.startsWith("CBMP-") ||
+      upper.startsWith("MPS-")
+    ) {
       void runMealPlanEligibilityCheck(raw);
-    } else if (verifyMode === "qr") {
-      void runVerification({ qr_payload: raw });
+    } else if (isLikelyOrderQrPayload(raw) || verifyMode === "qr") {
+      void runVerification({ qr_payload: raw }, { bypassDebounce: true });
     } else if (verifyMode === "token") {
-      void runVerification({ pickup_token: raw });
-    } else if (verifyMode === "order") {
-      void runVerification({ order_number: raw });
+      void runVerification({ pickup_token: raw }, { bypassDebounce: true });
+    } else if (verifyMode === "order" || upper.startsWith("CB-")) {
+      void runVerification({ order_number: raw }, { bypassDebounce: true });
     } else {
-      // Auto USB HID QR / Token detection
-      const upper = raw.toUpperCase();
-      if (upper.startsWith("COLLEGEBITES:MEALPLAN:") || upper.startsWith("CBMP-") || upper.startsWith("MPS-")) {
-        void runMealPlanEligibilityCheck(raw);
-      } else if (raw.startsWith("CBQR.") || raw.startsWith("CBK.") || raw.includes("#token=") || raw.includes("token=")) {
-        void runVerification({ qr_payload: raw });
-      } else if (upper.startsWith("CB-")) {
-        void runVerification({ order_number: raw });
-      } else {
-        void runVerification({ pickup_token: raw });
-      }
+      void runVerification({ pickup_token: raw }, { bypassDebounce: true });
+    }
+  };
+
+  const handleExtendExpiredQr = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!result?.order_id || !extendReason.trim()) return;
+    setBusy(true);
+    try {
+      const res = await api.post(`/pickup/orders/${result.order_id}/extend-qr`, {
+        additional_minutes: extendMinutes,
+        reason: extendReason.trim(),
+        counter_id: effectiveCounterId || result.counter_id || null,
+      });
+      setResult(res.data);
+      pushToast(`Pickup QR extended by +${extendMinutes} min and reason recorded!`, "success");
+    } catch (err) {
+      pushToast(getApiError(err, "Could not extend Pickup QR"), "error");
+    } finally {
+      setBusy(false);
     }
   };
 
   const confirmHandover = async () => {
-    if (!result?.order_id) return;
+    if (!result?.order_id || !result?.can_handover || result?.order_status !== "READY") return;
     setBusy(true);
     try {
       await api.post("/pickup/handover", {
@@ -246,7 +473,9 @@ export const PickupScannerPage: React.FC = () => {
       pushToast(`Handover confirmed! Token ${result.pickup_token} marked COLLECTED.`, "success");
       setResult({
         ...result,
+        valid: false,
         can_handover: false,
+        verification_status: "ALREADY_COLLECTED",
         order_status: "COLLECTED",
         result_code: "COLLECTED",
         message: "Food handed over and order marked COLLECTED. Ready for next scan.",
@@ -261,6 +490,8 @@ export const PickupScannerPage: React.FC = () => {
     }
   };
 
+  const headline = result ? formatVerificationHeadline(result) : null;
+
   return (
     <div className="mx-auto max-w-4xl px-4 py-6 space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#380106] p-4 text-white">
@@ -268,15 +499,15 @@ export const PickupScannerPage: React.FC = () => {
           <BrandLogo size="md" variant="dark" />
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl font-extrabold">QR Pickup Verification & Handover</h1>
+              <h1 className="text-xl font-extrabold">QR Pickup Verification &amp; Handover</h1>
               <RealtimeStatusBadge status={boardSyncStatus} lastSyncedAt={effectiveBoardSyncedAt} darkSurface connectedLabel="Live • 1s" />
             </div>
             <p className="text-xs text-[#fdedce]/80">
-              Scanning verifies authenticity separately — staff must explicitly confirm food handover.
+              Scanning verifies authenticity separately — staff must explicitly confirm food handover when READY.
             </p>
           </div>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Select
             value={activeCanteenId}
             onChange={(e) => {
@@ -309,20 +540,64 @@ export const PickupScannerPage: React.FC = () => {
 
       <div className="grid gap-6 md:grid-cols-2">
         <Card className="p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="font-bold text-slate-900">1. Scan QR or Enter Token</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-bold text-slate-900">1. Scan Customer QR or Enter Token</h2>
             {!cameraActive ? (
-              <Button size="sm" variant="primary" onClick={startCamera}>
-                <Camera className="h-4 w-4" /> Open Camera Scanner
+              <Button size="sm" variant="primary" disabled={cameraStarting} onClick={() => void startCamera()}>
+                <Camera className="h-4 w-4" /> {cameraStarting ? "Starting..." : "Open Camera Scanner"}
               </Button>
             ) : (
-              <Button size="sm" variant="danger" onClick={stopCamera}>
-                Stop Camera
+              <Button size="sm" variant="danger" onClick={() => void stopCamera()}>
+                <CameraOff className="h-4 w-4" /> Stop Camera
               </Button>
             )}
           </div>
 
-          {cameraActive && <div id="cb-qr-reader" className="overflow-hidden rounded-xl border border-slate-300" />}
+          {cameraDevices.length > 1 && (
+            <div className="flex items-center gap-2 text-xs">
+              <span className="font-bold text-slate-600 shrink-0">Camera:</span>
+              <Select
+                value={selectedCameraId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setSelectedCameraId(nextId);
+                  if (cameraActive) {
+                    void startCamera(nextId);
+                  }
+                }}
+                className="text-xs"
+              >
+                {cameraDevices.map((cam) => (
+                  <option key={cam.id} value={cam.id}>
+                    {cam.label}
+                  </option>
+                ))}
+              </Select>
+            </div>
+          )}
+
+          {/* Keep reader container mounted in DOM so Html5Qrcode always measures valid layout dimensions */}
+          <div className={cameraActive ? "space-y-2" : "hidden"}>
+            <div
+              id="cb-qr-reader"
+              className="min-h-[240px] w-full overflow-hidden rounded-xl border-2 border-[#76010d] bg-slate-950"
+            />
+            <div className="text-center text-[11px] font-semibold text-slate-500">
+              Center the customer&apos;s Pickup QR inside the frame. Verification triggers automatically.
+            </div>
+          </div>
+
+          {cameraError && (
+            <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 space-y-2">
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+                <span>{cameraError}</span>
+              </div>
+              <Button size="sm" variant="outline" onClick={() => void startCamera()}>
+                <RefreshCw className="h-3.5 w-3.5" /> Retry Camera
+              </Button>
+            </div>
+          )}
 
           <form onSubmit={handleManualSubmit} className="space-y-3 border-t border-slate-100 pt-3">
             <div className="flex flex-wrap gap-1.5">
@@ -352,25 +627,44 @@ export const PickupScannerPage: React.FC = () => {
               onChange={(e) => setManualInput(e.target.value)}
               placeholder={
                 verifyMode === "auto"
-                  ? "Focus here for USB QR Scanner (CBQR..., Token A001, Order CB-...)"
+                  ? "Scan with USB QR Scanner or type Token (A001) / Order (CB-...)"
                   : verifyMode === "token"
-                  ? "e.g. A001"
+                  ? "Enter Pickup Token (e.g. A001)"
                   : verifyMode === "order"
-                  ? "e.g. CB-20261121-000001"
+                  ? "Enter Order Number (e.g. CB-20261207-000001)"
                   : verifyMode === "meal_plan"
                   ? "e.g. CBMP-1A2B3C4D or scan Meal Plan QR"
                   : "Paste Customer Pickup QR URL or CBQR...."
               }
             />
-            <Button type="submit" className="w-full" disabled={busy}>
+            <Button type="submit" className="w-full" disabled={busy || !manualInput.trim()}>
               <QrCode className="h-4 w-4" />
-              {verifyMode === "meal_plan" ? "Verify Student Meal Plan Pass" : "Verify Customer Pickup QR / Token"}
+              {busy
+                ? "Verifying..."
+                : verifyMode === "meal_plan"
+                ? "Verify Student Meal Plan Pass"
+                : "Verify Customer Pickup QR / Token"}
             </Button>
           </form>
         </Card>
 
         <Card className="p-5 space-y-4">
-          <h2 className="font-bold text-slate-900">2. Verification & Handover</h2>
+          <div className="flex items-center justify-between">
+            <h2 className="font-bold text-slate-900">2. Verification &amp; Handover</h2>
+            {(result || mealPlanResult) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setResult(null);
+                  setMealPlanResult(null);
+                  scannerInputRef.current?.focus();
+                }}
+                className="text-xs font-bold text-slate-500 hover:text-slate-800"
+              >
+                Clear
+              </button>
+            )}
+          </div>
           {mealPlanResult ? (
             <div className="space-y-3 text-xs">
               <div className="rounded-xl border border-emerald-300 bg-emerald-50 p-3.5 text-emerald-950 space-y-1">
@@ -404,65 +698,112 @@ export const PickupScannerPage: React.FC = () => {
             </div>
           ) : !result ? (
             <div className="py-12 text-center text-xs text-slate-400">
-              Scan customer QR code or enter pickup token to inspect items & payment status.
+              Scan customer QR code with camera / USB scanner or enter pickup token to verify payment, readiness, and items.
             </div>
           ) : (
             <div className="space-y-4">
               <div
                 className={`flex items-start gap-3 rounded-xl border p-3.5 text-sm ${
-                  result.can_handover || result.result_code === "COMPLETED" || result.result_code === "COLLECTED"
-                    ? "border-emerald-300 bg-emerald-50 text-emerald-900"
-                    : result.result_code === "ORDER_NOT_READY" || result.result_code === "WRONG_COUNTER"
+                  headline?.tone === "emerald"
+                    ? "border-emerald-300 bg-emerald-50 text-emerald-950"
+                    : headline?.tone === "amber"
                     ? "border-amber-300 bg-amber-50 text-amber-950"
-                    : "border-red-300 bg-red-50 text-red-900"
+                    : "border-red-300 bg-red-50 text-red-950"
                 }`}
               >
-                {result.can_handover || result.result_code === "COMPLETED" || result.result_code === "COLLECTED" ? (
-                  <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600" />
-                ) : result.result_code === "ORDER_NOT_READY" || result.result_code === "WRONG_COUNTER" ? (
-                  <AlertTriangle className="h-5 w-5 shrink-0 text-amber-600" />
+                {headline?.tone === "emerald" ? (
+                  <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-600 mt-0.5" />
+                ) : headline?.tone === "amber" ? (
+                  <AlertTriangle className="h-5 w-5 shrink-0 text-amber-600 mt-0.5" />
                 ) : (
-                  <XCircle className="h-5 w-5 shrink-0 text-red-600" />
+                  <XCircle className="h-5 w-5 shrink-0 text-red-600 mt-0.5" />
                 )}
-                <div>
-                  <div className="font-extrabold">{result.result_code}</div>
-                  <div className="text-xs mt-0.5">{result.message}</div>
+                <div className="space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="rounded bg-white/80 px-1.5 py-0.5 font-mono text-[11px] font-black">
+                      {headline?.badgeLabel}
+                    </span>
+                    <span className="font-extrabold">{headline?.title}</span>
+                  </div>
+                  <div className="text-xs">{result.message}</div>
                   {result.previous_handover_at && (
-                    <div className="text-xs font-bold mt-1">
+                    <div className="text-xs font-bold pt-0.5">
                       Collected previously at: {new Date(result.previous_handover_at).toLocaleString()}
                     </div>
                   )}
                 </div>
               </div>
 
-              {result.order_number && (
-                <div className="space-y-2 text-xs">
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Order / Token:</span>
-                    <span className="font-extrabold text-slate-900">
-                      {result.order_number} / {result.pickup_token}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Assigned Counter:</span>
-                    <span className="font-bold text-slate-900">{result.counter_name}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">Payment / Status:</span>
+              {(result.pickup_token || result.order_number) && (
+                <div className="space-y-2.5 text-xs">
+                  {result.pickup_token && (
+                    <div className="flex items-center justify-between rounded-xl bg-[#fdf8f0] border border-[#76010d]/20 px-3.5 py-2.5">
+                      <div>
+                        <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#76010d]">
+                          Customer Pickup Token
+                        </div>
+                        <div className="text-2xl font-black tracking-wider text-[#380106] font-mono">
+                          {result.pickup_token}
+                        </div>
+                      </div>
+                      <div className="text-right">
+                        <div className="font-bold text-slate-900">{result.counter_name || "Counter"}</div>
+                        <div className="font-mono text-[11px] text-slate-500">{result.order_number}</div>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex justify-between items-center">
+                    <span className="text-slate-500">Payment / Preparation Status:</span>
                     <span className="flex gap-1.5">
-                      <Badge tone="green">{result.payment_status}</Badge>
-                      <Badge tone="blue">{result.order_status}</Badge>
+                      <Badge tone={result.payment_status === "CONFIRMED" ? "green" : "red"}>
+                        Payment: {result.payment_status || "UNVERIFIED"}
+                      </Badge>
+                      <Badge
+                        tone={
+                          result.order_status === "READY" || result.order_status === "COLLECTED"
+                            ? "green"
+                            : result.order_status === "CANCELLED" || result.order_status === "REJECTED"
+                            ? "red"
+                            : "amber"
+                        }
+                      >
+                        {result.order_status}
+                      </Badge>
                     </span>
                   </div>
 
+                  {result.qr_expires_at && (
+                    <div className="flex justify-between items-center text-[11px]">
+                      <span className="text-slate-500 flex items-center gap-1">
+                        <Clock className="h-3 w-3" /> QR Validity Window:
+                      </span>
+                      <span className="font-bold text-slate-800">
+                        Until {new Date(result.qr_expires_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                        {result.qr_extended_until ? " (Extended)" : ""}
+                      </span>
+                    </div>
+                  )}
+                  {result.qr_extension_reason && (
+                    <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] text-emerald-900 flex items-center gap-1.5">
+                      <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                      <span>Extension note: {result.qr_extension_reason}</span>
+                    </div>
+                  )}
+
                   {result.items?.length > 0 && (
                     <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-1.5">
-                      <div className="font-bold uppercase text-[10px] text-slate-500">Items to Hand Over</div>
+                      <div className="font-bold uppercase text-[10px] text-slate-500">Order Summary to Hand Over</div>
                       {result.items.map((it: any, i: number) => (
                         <div key={i} className="font-semibold text-slate-900">
                           {it.quantity}× {it.item_name} {it.variant_name ? `(${it.variant_name})` : ""}
                           {it.customizations?.length > 0 && (
                             <div className="pl-3 font-normal text-slate-600">{it.customizations.join(", ")}</div>
+                          )}
+                          {it.special_instructions && (
+                            <div className="pl-3 font-normal italic text-[#76010d]">
+                              Note: {it.special_instructions}
+                            </div>
                           )}
                         </div>
                       ))}
@@ -471,7 +812,48 @@ export const PickupScannerPage: React.FC = () => {
                 </div>
               )}
 
-              {result.can_handover && (
+              {/* Authorized Delay / Late-Pickup Extension Mechanism */}
+              {(result.can_extend_qr || result.result_code === "EXPIRED") && result.order_id && (
+                <form
+                  onSubmit={handleExtendExpiredQr}
+                  className="rounded-xl border border-amber-300 bg-[#fdf8f0] p-3.5 space-y-2.5 text-xs"
+                >
+                  <div className="font-extrabold text-[#380106] flex items-center gap-1.5">
+                    <Clock className="h-4 w-4 text-[#76010d]" />
+                    Authorized Delay / QR Validity Extension
+                  </div>
+                  <p className="text-[11px] text-slate-600">
+                    If this customer was delayed by kitchen congestion or campus class schedule, record the reason below
+                    to extend QR validity and unlock handover.
+                  </p>
+                  <div className="grid grid-cols-3 gap-2">
+                    <Select
+                      value={String(extendMinutes)}
+                      onChange={(e) => setExtendMinutes(Number(e.target.value))}
+                      className="text-xs"
+                    >
+                      <option value="15">+15 Minutes</option>
+                      <option value="30">+30 Minutes</option>
+                      <option value="45">+45 Minutes</option>
+                    </Select>
+                    <div className="col-span-2">
+                      <Input
+                        required
+                        minLength={4}
+                        value={extendReason}
+                        onChange={(e) => setExtendReason(e.target.value)}
+                        placeholder="Record reason for delay / extension..."
+                        className="text-xs"
+                      />
+                    </div>
+                  </div>
+                  <Button type="submit" size="sm" variant="primary" className="w-full" disabled={busy || extendReason.trim().length < 4}>
+                    <ShieldCheck className="h-3.5 w-3.5" /> Authorize Extension &amp; Re-Verify Order
+                  </Button>
+                </form>
+              )}
+
+              {result.can_handover && result.order_status === "READY" && (
                 <Button variant="success" size="lg" className="w-full" disabled={busy} onClick={confirmHandover}>
                   <ShieldAlert className="h-4 w-4" /> Confirm Food Handover (Mark COLLECTED)
                 </Button>
@@ -497,9 +879,8 @@ export const PickupScannerPage: React.FC = () => {
                 key={t.token_code}
                 type="button"
                 onClick={() => {
-                  setVerifyMode("token");
-                  setManualInput(t.token_code);
-                  void runVerification({ pickup_token: t.token_code });
+                  // Do NOT lock verifyMode to "token" — keep USB/Auto QR scanning ready for the next scan
+                  void runVerification({ pickup_token: t.token_code }, { bypassDebounce: true });
                 }}
                 className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-left hover:bg-emerald-100 transition"
               >

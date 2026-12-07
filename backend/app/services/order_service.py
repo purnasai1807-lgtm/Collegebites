@@ -250,6 +250,23 @@ def _serialize_order_with_maps(
             return None
         return dt.astimezone(timezone.utc) if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
 
+    from app.services.token_service import (
+        compute_effective_qr_expiry,
+        extract_raw_cbqr_token,
+        is_pickup_qr_expired,
+    )
+
+    server_now = _utc(sla.get("server_time")) or datetime.now(timezone.utc)
+    qr_eff_expires = compute_effective_qr_expiry(order, qr_row) if (qr_row and not include_kitchen_qr) else None
+    qr_expired = (
+        is_pickup_qr_expired(order, qr_row, now=server_now)
+        if (qr_row and not include_kitchen_qr)
+        else False
+    )
+    qr_rem_secs: Optional[int] = None
+    if qr_eff_expires is not None and order.status not in ("COMPLETED", "CANCELLED", "REJECTED", "PAYMENT_FAILED"):
+        qr_rem_secs = max(0, int((qr_eff_expires - server_now).total_seconds()))
+
     return OrderOut(
         id=order.id,
         order_number=order.order_number,
@@ -277,7 +294,7 @@ def _serialize_order_with_maps(
         estimated_pickup_at=_utc(order.estimated_pickup_at),
         prep_deadline_at=_utc(sla.get("prep_deadline_at") or order.prep_deadline_at),
         paid_at=_utc(sla.get("paid_at") or order.confirmed_at),
-        server_time=_utc(sla.get("server_time")) or datetime.now(timezone.utc),
+        server_time=server_now,
         remaining_seconds=sla.get("remaining_seconds"),
         is_delayed=bool(sla.get("is_delayed", order.is_delayed)),
         delayed_at=_utc(sla.get("delayed_at") or order.delayed_at),
@@ -300,6 +317,13 @@ def _serialize_order_with_maps(
         pickup_token_code=token_row.token_code if token_row else None,
         qr_verification_path=qr_row.verification_path if (qr_row and not include_kitchen_qr) else None,
         qr_token_raw=qr_row.qr_payload_encoded if (qr_row and not include_kitchen_qr) else None,
+        qr_verification_token=extract_raw_cbqr_token(qr_row) if (qr_row and not include_kitchen_qr) else None,
+        qr_issued_at=_utc(qr_row.issued_at or qr_row.created_at) if (qr_row and not include_kitchen_qr) else None,
+        qr_expires_at=qr_eff_expires,
+        qr_extended_until=_utc(qr_row.extended_until) if (qr_row and not include_kitchen_qr) else None,
+        qr_extension_reason=qr_row.extension_reason if (qr_row and not include_kitchen_qr) else None,
+        qr_is_expired=qr_expired,
+        qr_remaining_seconds=qr_rem_secs,
         kitchen_qr_payload=(qr_row.kitchen_qr_payload_encoded if (qr_row and include_kitchen_qr) else None),
         guest_access_token=raw_guest_token,
         razorpay_order_id=pay_row.provider_order_id if (pay_row and pay_row.provider == "razorpay") else None,

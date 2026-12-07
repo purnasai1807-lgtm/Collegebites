@@ -7,10 +7,14 @@ import {
   BellRing,
   CheckCircle2,
   Clock,
+  Download,
   HelpCircle,
+  Maximize2,
   PackageCheck,
+  QrCode,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Utensils,
   XCircle,
 } from "lucide-react";
@@ -21,10 +25,10 @@ import { useOfflineStore } from "../../store/useOfflineStore";
 import { fetchWithOfflineCache, readOfflineCache, saveOfflineCache } from "../../utils/offlineSync";
 import type { Order, ReceiptSnapshot } from "../../types";
 import { enableBrowserPushNotifications, playOrderAlertChime, showBrowserNotification } from "../../utils/notifications";
-import { computeClockOffsetMs, computeServerSyncedCountdown } from "../../utils/countdown";
+import { computeClockOffsetMs, computeServerSyncedCountdown, formatMmSs } from "../../utils/countdown";
 import { BrandLoadingState, BrandLogo } from "../../components/branding/BrandLogo";
 import { ReceiptSlip } from "../../components/receipt/ReceiptSlip";
-import { Badge, Button, Card, ConfirmModal, useToast } from "../../components/ui/Primitives";
+import { Badge, Button, Card, ConfirmModal, Modal, useToast } from "../../components/ui/Primitives";
 import { RealtimeStatusBadge } from "../../components/ui/RealtimeStatusBadge";
 import { getPublicRazorpayKeyId, openRazorpayModal } from "../../utils/razorpay";
 
@@ -40,7 +44,8 @@ const OrderCountdownBar: React.FC<{
   clockOffsetMs: number;
   onThresholdCrossed: () => void;
 }> = React.memo(({ order, clockOffsetMs, onThresholdCrossed }) => {
-  const isTerminal = ["READY", "COMPLETED", "CANCELLED", "REJECTED", "PAYMENT_FAILED"].includes(order.status);
+  const isTerminal = ["COMPLETED", "CANCELLED", "REJECTED", "PAYMENT_FAILED"].includes(order.status);
+  const isPrepComplete = isTerminal || order.status === "READY";
   const [nowMs, setNowMs] = useState(() => Date.now());
   const syncedStagesRef = useRef<Set<string>>(new Set());
 
@@ -73,10 +78,18 @@ const OrderCountdownBar: React.FC<{
     nowMs,
   });
 
+  const syncedServerNowMs = nowMs + clockOffsetMs;
+  const qrExpiryIso = order.qr_expires_at || order.prep_deadline_at || null;
+  const qrExpiryMs = qrExpiryIso ? new Date(qrExpiryIso).getTime() : snap.targetMs;
+  const qrRemSecs = Math.max(0, Math.ceil((qrExpiryMs - syncedServerNowMs) / 1000));
+  const isReadyAndQrExpired = order.status === "READY" && (Boolean(order.qr_is_expired) || qrRemSecs <= 0);
+  const isReadyQrWarning5m = order.status === "READY" && !isReadyAndQrExpired && qrRemSecs <= 5 * 60;
+  const isReadyQrWarning10m = order.status === "READY" && !isReadyAndQrExpired && qrRemSecs > 5 * 60 && qrRemSecs <= 10 * 60;
+
   // Trigger one authoritative backend sync when crossing 10:00, 05:00, or 00:00 so
   // warnings/delay flags persist immediately even without external cron workers.
   useEffect(() => {
-    if (isTerminal) return;
+    if (isPrepComplete) return;
     if (snap.stage === "warning_10m" && !order.warning_10_sent_at && !syncedStagesRef.current.has("warning_10m")) {
       syncedStagesRef.current.add("warning_10m");
       onThresholdCrossed();
@@ -87,10 +100,16 @@ const OrderCountdownBar: React.FC<{
       syncedStagesRef.current.add("delayed");
       onThresholdCrossed();
     }
-  }, [isTerminal, snap.stage, order.warning_10_sent_at, order.warning_5_sent_at, order.is_delayed, onThresholdCrossed]);
+  }, [isPrepComplete, snap.stage, order.warning_10_sent_at, order.warning_5_sent_at, order.is_delayed, onThresholdCrossed]);
 
   const barTone =
-    snap.stage === "ready" || snap.stage === "collected"
+    isReadyAndQrExpired
+      ? "bg-red-600"
+      : isReadyQrWarning5m
+      ? "bg-orange-600"
+      : isReadyQrWarning10m
+      ? "bg-amber-500"
+      : snap.stage === "ready" || snap.stage === "collected"
       ? "bg-emerald-500"
       : snap.stage === "delayed"
       ? "bg-red-600"
@@ -105,43 +124,89 @@ const OrderCountdownBar: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-xs font-semibold text-slate-700">
           {snap.stage === "ready" ? (
-            <span className="text-emerald-700 font-extrabold">
-              Order READY at {order.counter_name}! Present your Pickup QR code now.
-            </span>
+            isReadyAndQrExpired ? (
+              <span className="text-red-700 font-extrabold">
+                30-min QR pickup window ended — show your QR to staff at {order.counter_name} for authorized extension.
+              </span>
+            ) : (
+              <span className="text-emerald-700 font-extrabold">
+                Order READY at {order.counter_name}! QR valid for{" "}
+                <strong className="font-mono text-sm">{formatMmSs(qrRemSecs)}</strong>{" "}
+                (until {new Date(qrExpiryMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}).
+              </span>
+            )
           ) : snap.stage === "delayed" ? (
             <span className="text-red-700 font-extrabold">
-              30-min target passed — Order marked DELAYED (still active in kitchen queue).
+              30-min target passed — Order marked DELAYED (still active in kitchen queue; QR stays valid).
             </span>
           ) : (
             <span>
-              30-min Preparation Target:{" "}
-              <strong className="font-mono text-sm text-[#380106]">{snap.formatted}</strong> remaining{" "}
+              30-min QR &amp; Prep Validity:{" "}
+              <strong className="font-mono text-sm text-[#380106]">{formatMmSs(qrRemSecs)}</strong> remaining{" "}
               <span className="text-slate-500">
-                (Target {new Date(snap.targetMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})
+                (Expires {new Date(qrExpiryMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})
               </span>
             </span>
           )}
         </div>
         <span
           className={`rounded-full px-2.5 py-0.5 text-xs font-black font-mono ${
-            snap.stage === "delayed"
+            isReadyAndQrExpired || snap.stage === "delayed"
               ? "bg-red-100 text-red-800"
-              : snap.stage === "warning_5m"
+              : isReadyQrWarning5m || snap.stage === "warning_5m"
               ? "bg-orange-100 text-orange-800"
-              : snap.stage === "warning_10m"
+              : isReadyQrWarning10m || snap.stage === "warning_10m"
               ? "bg-amber-100 text-amber-800"
               : snap.stage === "ready"
               ? "bg-emerald-100 text-emerald-800"
               : "bg-[#fdf8f0] text-[#76010d]"
           }`}
         >
-          {snap.stage === "ready" ? "READY" : snap.stage === "delayed" ? "00:00 • DELAYED" : snap.formatted}
+          {snap.stage === "ready"
+            ? isReadyAndQrExpired
+              ? "QR EXPIRED"
+              : `READY • ${formatMmSs(qrRemSecs)}`
+            : snap.stage === "delayed"
+            ? "00:00 • DELAYED"
+            : formatMmSs(qrRemSecs)}
         </span>
       </div>
 
       <div className="h-2.5 w-full rounded-full bg-slate-100 overflow-hidden">
         <div className={`h-full transition-all duration-500 ${barTone}`} style={{ width: `${snap.progressPct}%` }} />
       </div>
+
+      {order.qr_extended_until && (
+        <div className="flex items-start gap-2 rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-950">
+          <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 mt-0.5" />
+          <span>
+            <strong>Authorized QR Validity Extension Active:</strong> Valid until{" "}
+            <strong>
+              {new Date(order.qr_extended_until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+            </strong>
+            {order.qr_extension_reason ? ` (${order.qr_extension_reason})` : ""}.
+          </span>
+        </div>
+      )}
+      {(isReadyQrWarning10m || isReadyQrWarning5m) && (
+        <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+          <span>
+            <strong>Pickup QR Expiring Soon:</strong> Please collect your order at{" "}
+            <strong>{order.counter_name}</strong> within <strong>{formatMmSs(qrRemSecs)}</strong>.
+          </span>
+        </div>
+      )}
+      {isReadyAndQrExpired && (
+        <div className="flex items-start gap-2 rounded-xl border border-red-300 bg-red-50 px-3 py-2 text-xs text-red-950">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 mt-0.5" />
+          <span>
+            <strong>QR 30-Minute Validity Ended:</strong> Present your token{" "}
+            <strong>{order.pickup_token_code}</strong> and QR code at <strong>{order.counter_name}</strong> so
+            authorized counter staff can verify and extend pickup.
+          </span>
+        </div>
+      )}
 
       {snap.stage === "warning_10m" && (
         <div className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
@@ -197,7 +262,10 @@ export const OrderTrackingPage: React.FC = () => {
 
   const guestToken = (orderNumber ? guestOrderTokens[orderNumber] : undefined) || urlGuestToken;
   const [confirmCancelOpen, setConfirmCancelOpen] = useState(false);
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [downloadingQr, setDownloadingQr] = useState(false);
   const [busy, setBusy] = useState(false);
+  const qrCardSvgWrapRef = useRef<HTMLDivElement | null>(null);
   const [notifPerm, setNotifPerm] = useState<string>(() =>
     typeof window !== "undefined" && "Notification" in window ? Notification.permission : "unsupported"
   );
@@ -503,6 +571,58 @@ export const OrderTrackingPage: React.FC = () => {
     }
   };
 
+  const handleDownloadQrPng = async () => {
+    if (!order?.qr_token_raw) return;
+    setDownloadingQr(true);
+    try {
+      const res = await api.get(`/tokens/receipts/${encodeURIComponent(order.order_number)}/qr.png`, {
+        responseType: "blob",
+        headers: guestHeaders,
+      });
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `CollegeBites-QR-${order.order_number}-${order.pickup_token_code || "Token"}.png`;
+      a.click();
+      URL.revokeObjectURL(url);
+      pushToast("Pickup QR image downloaded!", "success");
+    } catch {
+      // Offline / fallback: rasterize the rendered SVG cleanly onto a white high-contrast PNG canvas
+      try {
+        const svgEl = qrCardSvgWrapRef.current?.querySelector("svg");
+        if (!svgEl) throw new Error("QR SVG unavailable");
+        const serialized = new XMLSerializer().serializeToString(svgEl);
+        const svgBlob = new Blob([serialized], { type: "image/svg+xml;charset=utf-8" });
+        const svgUrl = URL.createObjectURL(svgBlob);
+        const img = new Image();
+        await new Promise<void>((resolve, reject) => {
+          img.onload = () => resolve();
+          img.onerror = () => reject(new Error("QR rasterize failed"));
+          img.src = svgUrl;
+        });
+        const canvas = document.createElement("canvas");
+        canvas.width = 512;
+        canvas.height = 512;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) throw new Error("Canvas unavailable");
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 24, 24, 464, 464);
+        URL.revokeObjectURL(svgUrl);
+        const pngUrl = canvas.toDataURL("image/png");
+        const a = document.createElement("a");
+        a.href = pngUrl;
+        a.download = `CollegeBites-QR-${order.order_number}-${order.pickup_token_code || "Token"}.png`;
+        a.click();
+        pushToast("Pickup QR image downloaded!", "success");
+      } catch (fallbackErr) {
+        pushToast(getApiError(fallbackErr, "Could not download QR image"), "error");
+      }
+    } finally {
+      setDownloadingQr(false);
+    }
+  };
+
   return (
     <div className="mx-auto max-w-5xl px-4 py-6 space-y-6">
       {/* Status Banner */}
@@ -547,10 +667,17 @@ export const OrderTrackingPage: React.FC = () => {
                 <div className="text-4xl font-black tracking-wider">{order.pickup_token_code}</div>
               </div>
               {order.qr_token_raw && (
-                <div className="rounded-2xl border border-slate-200 bg-white p-2 text-center shadow-sm">
-                  <QRCodeSVG value={order.qr_token_raw} size={74} />
-                  <div className="text-[9px] font-bold text-slate-500 mt-0.5">Pickup QR</div>
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setQrModalOpen(true)}
+                  title="Tap to enlarge Pickup QR for scanning"
+                  className="rounded-2xl border border-[#76010d]/20 bg-white p-2 text-center shadow-sm hover:border-[#76010d] transition"
+                >
+                  <QRCodeSVG value={order.qr_token_raw} size={84} level="M" includeMargin={true} />
+                  <div className="text-[10px] font-extrabold text-[#76010d] mt-0.5 flex items-center justify-center gap-1">
+                    <Maximize2 className="h-2.5 w-2.5" /> Enlarge QR
+                  </div>
+                </button>
               )}
             </div>
           )}
@@ -740,6 +867,143 @@ export const OrderTrackingPage: React.FC = () => {
         )}
       </Card>
 
+      {/* Dedicated Cream-Themed Customer Pickup QR Pass & Order Details */}
+      {order.payment_status === "CONFIRMED" && order.qr_token_raw && (
+        <Card className="p-5 sm:p-6 border-[#76010d]/20 bg-[#fdf8f0]/80 no-print">
+          <div className="grid gap-6 md:grid-cols-12 items-center">
+            <div className="md:col-span-5 flex flex-col items-center text-center space-y-3">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-[#380106] px-3 py-1 text-[11px] font-extrabold uppercase tracking-wider text-[#fdedce]">
+                <QrCode className="h-3.5 w-3.5" /> Official Customer Pickup QR
+              </div>
+              <div
+                ref={qrCardSvgWrapRef}
+                onClick={() => setQrModalOpen(true)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") setQrModalOpen(true);
+                }}
+                aria-label="Enlarge Customer Pickup QR code"
+                className="cursor-pointer rounded-2xl border-2 border-[#76010d]/25 bg-white p-3.5 shadow-md hover:border-[#76010d] transition"
+              >
+                <QRCodeSVG
+                  value={order.qr_token_raw}
+                  size={196}
+                  level="M"
+                  includeMargin={true}
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button size="sm" variant="primary" onClick={() => setQrModalOpen(true)}>
+                  <Maximize2 className="h-3.5 w-3.5" /> Enlarge QR
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={downloadingQr}
+                  onClick={() => void handleDownloadQrPng()}
+                >
+                  <Download className="h-3.5 w-3.5" /> {downloadingQr ? "Saving..." : "Download QR"}
+                </Button>
+              </div>
+              <div className="text-[11px] text-slate-600 max-w-xs">
+                Persistent signed verification QR for Token{" "}
+                <strong className="text-[#380106]">{order.pickup_token_code}</strong>. Stays identical across
+                page refreshes and sign-ins.
+              </div>
+            </div>
+
+            <div className="md:col-span-7 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#76010d]/15 pb-3">
+                <div>
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#76010d]">
+                    {order.canteen_name} • {order.counter_name || "Assigned Counter"}
+                  </div>
+                  <h2 className="text-lg font-extrabold text-slate-900">
+                    Token {order.pickup_token_code} • {order.order_number}
+                  </h2>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <Badge tone="green">PAID ({order.payment_method.toUpperCase()})</Badge>
+                  <Badge tone={order.status === "READY" ? "green" : order.status === "COMPLETED" ? "slate" : "amber"}>
+                    {order.status === "COMPLETED" ? "COLLECTED" : order.status}
+                  </Badge>
+                </div>
+              </div>
+
+              {/* Order Items Summary */}
+              <div className="rounded-xl border border-[#76010d]/15 bg-white p-3.5 space-y-2">
+                <div className="flex items-center justify-between text-[11px] font-extrabold uppercase text-slate-500">
+                  <span>Ordered Items ({order.items.reduce((acc, it) => acc + it.quantity, 0)})</span>
+                  <span>Total Paid: ₹{order.total_amount}</span>
+                </div>
+                <div className="divide-y divide-slate-100 text-xs">
+                  {order.items.map((it) => (
+                    <div key={it.id} className="py-1.5 first:pt-0 last:pb-0">
+                      <div className="flex items-center justify-between font-bold text-slate-900">
+                        <span>
+                          {it.quantity}× {it.item_name}
+                          {it.variant_name ? ` (${it.variant_name})` : ""}
+                        </span>
+                        <span>₹{it.line_subtotal}</span>
+                      </div>
+                      {it.customizations?.length > 0 && (
+                        <div className="pl-3 text-[11px] text-slate-500">
+                          {it.customizations.map((c) => `${c.option_name}: ${c.option_value}`).join(" • ")}
+                        </div>
+                      )}
+                      {it.special_instructions && (
+                        <div className="pl-3 text-[11px] italic text-[#76010d]">
+                          Note: {it.special_instructions}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* QR Expiration & Pickup Instructions */}
+              <div className="grid gap-3 sm:grid-cols-2 text-xs">
+                <div className="rounded-xl border border-[#76010d]/15 bg-white p-3 space-y-1">
+                  <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#76010d]">
+                    QR Validity &amp; Server Timestamp
+                  </div>
+                  <div className="font-bold text-slate-900">
+                    {order.status === "COMPLETED"
+                      ? `Collected at ${new Date(order.completed_at || order.created_at).toLocaleTimeString([], {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}`
+                      : order.qr_expires_at || order.prep_deadline_at
+                      ? `30-min Window • Valid until ${new Date(
+                          order.qr_expires_at || order.prep_deadline_at!
+                        ).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                      : "30-minute validity from payment confirmation"}
+                  </div>
+                  <div className="text-[11px] text-slate-600">
+                    {order.qr_extended_until
+                      ? `Extended (${order.qr_extension_reason || "Authorized kitchen delay grace"}).`
+                      : "Kitchen delays never invalidate your pickup QR."}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-[#76010d]/15 bg-white p-3 space-y-1">
+                  <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#76010d]">
+                    Pickup Instructions
+                  </div>
+                  <ul className="space-y-0.5 text-[11px] text-slate-700 list-disc pl-4">
+                    <li>Wait until status turns <strong>READY</strong>.</li>
+                    <li>Proceed to <strong>{order.counter_name || "your assigned counter"}</strong>.</li>
+                    <li>Present this QR screen (increase brightness or tap <strong>Enlarge QR</strong>).</li>
+                    <li>Single-use verification — valid for one collection only.</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </div>
+        </Card>
+      )}
+
       {/* Complete Printable Receipt & QR Code */}
       {receipt ? (
         <div className="space-y-2">
@@ -754,6 +1018,51 @@ export const OrderTrackingPage: React.FC = () => {
           Pickup token, QR code, and complete receipt are generated automatically once backend payment confirmation succeeds.
         </Card>
       )}
+
+      <Modal
+        open={qrModalOpen && Boolean(order.qr_token_raw)}
+        onClose={() => setQrModalOpen(false)}
+        title={`Pickup Token ${order.pickup_token_code || ""} • ${order.counter_name || "Counter"}`}
+      >
+        {order.qr_token_raw && (
+          <div className="flex flex-col items-center text-center space-y-4 py-2">
+            <div className="rounded-2xl bg-[#380106] px-6 py-2.5 text-white">
+              <div className="text-[10px] font-bold uppercase tracking-widest text-[#fdedce]">
+                {order.canteen_name} • {order.counter_name}
+              </div>
+              <div className="text-4xl font-black tracking-wider">{order.pickup_token_code}</div>
+            </div>
+            <div className="rounded-2xl border-2 border-slate-200 bg-white p-4 shadow-inner">
+              <QRCodeSVG value={order.qr_token_raw} size={272} level="M" includeMargin={true} />
+            </div>
+            <div className="space-y-1 text-xs text-slate-700">
+              <div className="font-extrabold text-slate-900">
+                Order {order.order_number} • Status: {order.status === "COMPLETED" ? "COLLECTED" : order.status}
+              </div>
+              {(order.qr_expires_at || order.prep_deadline_at) && order.status !== "COMPLETED" && (
+                <div className="text-slate-600">
+                  Valid until{" "}
+                  <strong>
+                    {new Date(order.qr_expires_at || order.prep_deadline_at!).toLocaleTimeString([], {
+                      hour: "2-digit",
+                      minute: "2-digit",
+                    })}
+                  </strong>{" "}
+                  (Kitchen delays never invalidate this QR)
+                </div>
+              )}
+            </div>
+            <div className="flex flex-wrap justify-center gap-2 w-full pt-1">
+              <Button size="sm" variant="primary" disabled={downloadingQr} onClick={() => void handleDownloadQrPng()}>
+                <Download className="h-3.5 w-3.5" /> {downloadingQr ? "Downloading..." : "Download QR PNG"}
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setQrModalOpen(false)}>
+                Close
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <ConfirmModal
         open={confirmCancelOpen}

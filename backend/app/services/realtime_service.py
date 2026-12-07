@@ -132,7 +132,14 @@ def compute_order_version(db: Session, order_id: UUID) -> Optional[str]:
                 if not row:
                     return None
     token_code = db.scalar(select(PickupToken.token_code).where(PickupToken.order_id == order_id))
-    qr_revoked = db.scalar(select(OrderQRCode.revoked_at).where(OrderQRCode.order_id == order_id))
+    qr_meta = db.execute(
+        select(
+            OrderQRCode.token_hash,
+            OrderQRCode.revoked_at,
+            OrderQRCode.extended_until,
+            OrderQRCode.expires_at,
+        ).where(OrderQRCode.order_id == order_id)
+    ).first()
     hist_count = db.scalar(select(func.count(OrderStatusHistory.id)).where(OrderStatusHistory.order_id == order_id)) or 0
     queue_fp = ""
     if row[3] in queue_service.ACTIVE_QUEUE_WAITING_STATUSES:
@@ -150,6 +157,12 @@ def compute_order_version(db: Session, order_id: UUID) -> Optional[str]:
             )
         ).one()
         queue_fp = f"{q_row[0] or 0}:{q_row[1].isoformat() if q_row[1] else ''}:{q_row[2] or 0}:{q_row[3] or 0}:{q_row[4] or 0}"
+    qr_fp = (
+        f"{qr_meta[0] or ''}:{qr_meta[1].isoformat() if qr_meta[1] else ''}:"
+        f"{qr_meta[2].isoformat() if qr_meta[2] else ''}:{qr_meta[3].isoformat() if qr_meta[3] else ''}"
+        if qr_meta
+        else ""
+    )
     raw = "|".join(
         [
             str(row[0]),
@@ -165,7 +178,7 @@ def compute_order_version(db: Session, order_id: UUID) -> Optional[str]:
             row[12].isoformat() if row[12] else "",
             row[13].isoformat() if row[13] else "",
             str(token_code or ""),
-            qr_revoked.isoformat() if qr_revoked else "",
+            qr_fp,
             str(hist_count),
             queue_fp,
         ]

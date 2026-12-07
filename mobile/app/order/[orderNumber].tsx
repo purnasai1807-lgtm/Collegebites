@@ -228,8 +228,18 @@ export default function OrderDetailScreen() {
             <Text style={styles.tokenBig}>{order.pickup_token_code}</Text>
             {order.qr_token_raw && (
               <View style={styles.qrWrap}>
-                <QRCode value={order.qr_token_raw} size={170} />
+                <QRCode value={order.qr_token_raw} size={196} quietZone={14} />
               </View>
+            )}
+            {(order.qr_expires_at || order.prep_deadline_at) && order.status !== "COMPLETED" && (
+              <Text style={{ color: "#fde68a", fontSize: 11, fontWeight: "700", marginTop: 8, textAlign: "center" }}>
+                30-min QR Validity • Valid until{" "}
+                {new Date(order.qr_expires_at || order.prep_deadline_at).toLocaleTimeString([], {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                })}
+                {order.qr_extended_until ? " (Extended for kitchen delay)" : ""}
+              </Text>
             )}
             <Text style={styles.counterSub}>
               Counter: {order.counter_name} • {order.status}

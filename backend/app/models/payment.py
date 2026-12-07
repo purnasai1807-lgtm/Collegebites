@@ -160,6 +160,14 @@ class OrderQRCode(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     kitchen_qr_scanned_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL")
     )
+    issued_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    valid_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    extended_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    extension_reason: Mapped[Optional[str]] = mapped_column(String(255))
+    extended_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL")
+    )
+    extension_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     revocation_reason: Mapped[Optional[str]] = mapped_column(String(255))

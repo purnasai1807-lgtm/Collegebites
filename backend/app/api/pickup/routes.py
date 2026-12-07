@@ -25,6 +25,7 @@ from app.schemas.operations import (
     HandoverConfirmRequest,
     HandoverRecordOut,
     OperationalTokenBoardResponse,
+    PickupQRExtendRequest,
     PickupVerifyRequest,
     PickupVerifyResponse,
     PublicPickupBoardResponse,
@@ -75,6 +76,30 @@ def confirm_handover(
     if counter_lock is not None:
         payload.counter_id = counter_lock
     return pickup_service.confirm_handover(db, payload, principal.user.id)
+
+
+@router.post("/orders/{order_id}/extend-qr", response_model=PickupVerifyResponse)
+def extend_order_qr(
+    order_id: UUID,
+    payload: PickupQRExtendRequest,
+    principal: AuthenticatedPrincipal = Depends(require_roles(*PICKUP_ROLES)),
+    db: Session = Depends(get_db),
+):
+    """Authorized delay/extension endpoint for expired or kitchen-delayed Pickup QR codes."""
+    ord_row = db.get(Order, order_id)
+    if not ord_row:
+        raise HTTPException(status_code=404, detail="Order not found")
+    enforce_canteen_scope(principal, ord_row.canteen_id)
+    scoped_cid = None if principal.has_role(ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN) else principal.assigned_canteen_id
+    counter_lock = scoped_counter_for_principal(principal)
+    return pickup_service.extend_order_pickup_qr(
+        db,
+        order_id=order_id,
+        payload=payload,
+        staff_user_id=principal.user.id,
+        scoped_canteen_id=scoped_cid,
+        scoped_counter_id=counter_lock,
+    )
 
 
 @router.get("/public-board", response_model=PublicPickupBoardResponse)
