@@ -1,19 +1,14 @@
 import React from "react";
 
-export const OWNER_CHART_PALETTE = [
-  "#76010d", // Brand Crimson
-  "#059669", // Emerald
-  "#d97706", // Warm Amber
-  "#2563eb", // Royal Blue
-  "#7c3aed", // Violet
-  "#0891b2", // Teal
-];
-
 /** Chart tokens for single-series charts: neutral steps, one accent. */
 export const CHART_ACCENT = "#76010d";
 export const CHART_NEUTRAL = "#a3a3a3"; // neutral-400
 export const CHART_GRID = "#e5e5e5"; // neutral-200
 export const CHART_TICK = "#737373"; // neutral-500
+export const CHART_NEUTRAL_LIGHT = "#d4d4d4"; // neutral-300, for secondary bars
+export const CHART_CURSOR = "#f5f5f5"; // neutral-100, hover band behind bars
+/** Neutral steps for extra series. The accent is reserved for the one series that matters. */
+export const CHART_NEUTRAL_STEPS = ["#a3a3a3", "#737373", "#d4d4d4", "#525252", "#404040"];
 
 export interface TooltipRow {
   label: string;
