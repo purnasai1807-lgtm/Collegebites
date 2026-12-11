@@ -238,6 +238,7 @@ Building more than a cafeteria application — creating an intelligent digital i
 
 CollegeBites — Smart Campus. Smarter Cafeteria.
 
+---
 
 **Built with dedication by Team CollegeBites ❤️**
 
