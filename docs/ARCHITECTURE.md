@@ -37,3 +37,11 @@ Customer / Guest / QR Scan / Walk-in POS
 - `X-Request-ID` and `X-Response-Time-Ms` are attached to HTTP responses. The backend keeps a bounded, process-local 15-minute request sample and exposes request/error counts and p50/p95/p99 latency through the role-protected `/api/v1/admin/health` endpoint.
 - These API metrics are per process and are reset on restart; they are not a replacement for centralized telemetry or alerting and must not be interpreted as fleet-wide production measurements.
 - `/health/ready` and `/api/v1/admin/health` distinguish a connected external Redis service, an in-memory fallback, and an unavailable configured Redis service. PostgreSQL remains the source of truth; a Redis fallback is observable degradation, not a payment/order success signal.
+
+## 6. Serverless Startup and Migration Safety
+- Vercel/AWS serverless startup performs a read-only Alembic revision and compatibility check. It fails startup when the deployed database is not at the current migration head; deploys must run `alembic upgrade head` before serving traffic.
+- Serverless cold starts do not run Alembic upgrades, idempotent schema DDL, default-owner provisioning, or event recovery. Scheduled `/api/v1/admin/maintenance/run` owns recovery and maintenance in that environment. Non-serverless startup retains the existing legacy schema synchronization and startup recovery behavior.
+
+## 7. Mobile Startup and Polling
+- Mobile state hydration restores local session and cached read-only data before starting best-effort session validation. A network timeout no longer keeps the launch splash visible; server authorization remains authoritative for protected requests.
+- Mobile menu and category refresh intervals are 120 seconds and 300 seconds; canteen status refreshes every 60 seconds. Order-list polling runs every 15 seconds only while online and a live order exists, and pauses in the background.

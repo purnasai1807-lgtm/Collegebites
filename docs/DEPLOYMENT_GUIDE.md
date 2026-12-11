@@ -8,9 +8,9 @@ CollegeBites runs as one unified campus cafeteria ecosystem across:
 - **Thermal Print Agent (`print-agent/`)**: Local ESC/POS daemon polling signed kitchen KOT and counter receipt print jobs.
 
 ## 2. Supported Hosting Targets
-1. **Primary (Live Production): Vercel Services + Neon PostgreSQL + Upstash Redis** (`vercel.json`)
-   - Live Production URL: `https://collegebites-smart-campus.vercel.app/`
-   - Hourly scheduled maintenance (`POST /api/v1/admin/maintenance/run`) configured under `vercel.json` `schedules` (Asia/Kolkata).
+1. **Configured target: Vercel Services + Neon PostgreSQL + Upstash Redis** (see the repository's deployment configuration)
+   - Configured URL: `https://collegebites-smart-campus.vercel.app/` (current availability and account access are not verified here).
+   - Scheduled maintenance (`POST /api/v1/admin/maintenance/run`) must be configured in the hosting schedule and authenticated with `CRON_SECRET`.
 2. **Self-Hosted Campus Server / VPS: Docker Compose** (`docker-compose.prod.yml`)
    - Includes PostgreSQL 16, Redis 7, multi-worker FastAPI backend, Celery worker, Celery Beat (daily closing at 22:30 IST + 15-min inventory alert scan), and Nginx SPA + WebSocket/SSE reverse proxy.
 3. **Alternative PaaS: Render** (`render.yaml`)
@@ -18,7 +18,7 @@ CollegeBites runs as one unified campus cafeteria ecosystem across:
 
 ## 3. Environment Variables & Credentials
 
-Use `.env.staging.example` for staging and `.env.production.example` for production. On `ENVIRONMENT=production`, backend startup **fails closed** if `SECRET_KEY`, `QR_SIGNING_SECRET`, or `CRON_SECRET` are missing, shorter than 32 characters, or set to dev defaults.
+Use `.env.staging.example` for staging and `.env.production.example` for production. Production startup fails closed unless signing secrets and a 32+ character `CRON_SECRET` are present, Razorpay uses a live key with its server and webhook secrets, and `RAZORPAY_TEST_MODE=false`.
 
 ### Core Required Secrets
 - `ENVIRONMENT=production`
@@ -63,11 +63,10 @@ Use `.env.staging.example` for staging and `.env.production.example` for product
    cd backend
    alembic upgrade head
    ```
-   Current Alembic head: **`4c5d6e7f8a9b`** (`4c5d6e7f8a9b_master_ecosystem_upgrades.py`, chaining cleanly off `3b4c5d6e7f8a`):
-   - Adds DB-level partial unique index `uq_stock_movement_order_deduct` (prevents duplicate order inventory deductions under concurrent verification/webhooks).
-   - Deduplicates existing `notifications.dedup_key` rows and creates partial unique index `uq_notifications_dedup_key`.
-   - Adds `operational_incidents.acknowledged_at` and `acknowledged_by_user_id`.
-   - Upgrades `reviews` with nullable `food_item_id` (supporting overall order/service feedback), `category`, `sentiment`, `sentiment_score`, and `is_anonymous`.
+   Current Alembic head: **`6e7f8a9b0c1d`** (`6e7f8a9b0c1d_customer_qr_expiry_and_delay_extension.py`, revising `5d6e7f8a9b0c`).
+   - Run this migration before deploying application code.
+   - Serverless startup verifies the Alembic head and required compatibility structures read-only; it does not run migrations or schema DDL. It fails startup on a mismatch.
+   - The database revision can be checked with `cd backend && alembic current`; migration history can be checked with `alembic heads`.
 2. **Automated Verification Gates**:
    - Backend: `cd backend && pytest` (against PostgreSQL)
    - Frontend: `cd frontend && npm run typecheck && npm run test && npm run build`

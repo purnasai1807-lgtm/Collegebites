@@ -1,7 +1,7 @@
 # CollegeBites — Database Performance & Schema Optimization Report
 
-## 1. Schema & Indexing Audit (`f6a7b8c9d0e1`)
-- **Database Engine:** PostgreSQL 16+ in production (Neon serverless / PgBouncer pooled), SQLAlchemy 2.0 ORM, **132 tables**, Alembic single migration head `f6a7b8c9d0e1` (chaining off `e5f6a7b8c9d0`).
+## 1. Schema & Indexing Audit (`6e7f8a9b0c1d`)
+- **Database Engine:** PostgreSQL 16+ in production (Neon serverless / PgBouncer pooled), SQLAlchemy 2.0 ORM, **132 tables**, Alembic single migration head `6e7f8a9b0c1d` (revising `5d6e7f8a9b0c`).
 - **Zero-Duplication Extensions:** Extended existing `notifications`, `suppliers`, `stock_batches`, and `recipes` tables rather than duplicating operational records.
 - **Composite Indexes Added for Hot Operational Queries:**
   - `ix_fs_insp_canteen_date` (`food_safety_inspections(canteen_id, inspected_at)`)
