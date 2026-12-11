@@ -164,6 +164,16 @@ class Settings(BaseSettings):
             raise RuntimeError(
                 "QR_SIGNING_SECRET must be set to a strong non-default secret (>= 32 chars) in production."
             )
+        if not self.CRON_SECRET or len(self.CRON_SECRET.strip()) < 32:
+            raise RuntimeError("CRON_SECRET must be set to a strong secret (>= 32 chars) in production.")
+        if not self.RAZORPAY_KEY_ID.strip().startswith("rzp_live_"):
+            raise RuntimeError("RAZORPAY_KEY_ID must be a live Razorpay key in production.")
+        if not self.RAZORPAY_KEY_SECRET.strip() or not self.RAZORPAY_WEBHOOK_SECRET.strip():
+            raise RuntimeError(
+                "RAZORPAY_KEY_SECRET and RAZORPAY_WEBHOOK_SECRET must be configured in production."
+            )
+        if self.RAZORPAY_TEST_MODE:
+            raise RuntimeError("RAZORPAY_TEST_MODE must be false in production.")
 
 
 @lru_cache

@@ -1,11 +1,4 @@
-"""
-Idempotent runtime schema synchronization for serverless deployments.
-
-Ensures databases deployed before running manual `alembic upgrade head`
-(for example Neon/PostgreSQL behind Vercel FastAPI cold starts) automatically
-receive missing tables, columns, indexes, and backfills once per cold start
-without per-request overhead.
-"""
+"""Schema compatibility checks and idempotent development/runtime synchronization."""
 
 from __future__ import annotations
 
@@ -144,6 +137,41 @@ def _try_alembic_upgrade(target_engine: Engine) -> bool:
     except Exception as exc:
         logger.warning("Alembic auto-upgrade fell back to idempotent DDL check: %s", exc)
         return False
+
+
+def verify_production_schema(target_engine: Engine) -> None:
+    """Verify a serverless database is migrated without mutating it during cold start."""
+    backend_root = Path(__file__).resolve().parents[2]
+    ini_path = backend_root / "alembic.ini"
+    migrations_dir = backend_root / "migrations"
+    if not ini_path.exists() or not migrations_dir.exists():
+        raise RuntimeError("Alembic configuration is missing; production schema cannot be verified.")
+
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    cfg = Config(str(ini_path))
+    cfg.set_main_option("script_location", str(migrations_dir))
+    expected_head = ScriptDirectory.from_config(cfg).get_current_head()
+    if not expected_head:
+        raise RuntimeError("No Alembic migration head is configured for production.")
+
+    inspector = inspect(target_engine)
+    if not inspector.has_table("alembic_version"):
+        raise RuntimeError("Production database is not migrated; run `alembic upgrade head` before deployment.")
+    if _schema_needs_sync(inspector):
+        raise RuntimeError("Production database is missing required schema structures; run `alembic upgrade head`.")
+
+    with target_engine.connect() as connection:
+        database_revisions = set(
+            connection.execute(text("SELECT version_num FROM alembic_version")).scalars().all()
+        )
+    if database_revisions != {expected_head}:
+        raise RuntimeError(
+            "Production database revision mismatch: "
+            f"expected {expected_head}, found {', '.join(sorted(database_revisions)) or 'no revision'}; "
+            "run `alembic upgrade head` before deployment."
+        )
 
 
 def _ensure_indexes(conn: Connection, statements: Iterable[str]) -> None:
