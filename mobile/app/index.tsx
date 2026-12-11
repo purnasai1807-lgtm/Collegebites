@@ -20,8 +20,7 @@ import { ordersApi } from "../src/api/orders.api";
 import { profileApi } from "../src/api/profile.api";
 import { useMobileStore } from "../src/store/useMobileStore";
 import { BrandLogo } from "../src/components/BrandLogo";
-
-const ACTIVE_STATUSES = new Set(["PAYMENT_PENDING", "PAYMENT_CONFIRMED", "PLACED", "ACCEPTED", "PREPARING", "READY"]);
+import { getActiveOrdersPollingInterval, hasActiveOrder, MOBILE_POLLING_INTERVALS } from "../src/utils/queryPolling";
 
 export default function MenuScreen() {
   const router = useRouter();
@@ -67,12 +66,14 @@ export default function MenuScreen() {
     refetch: refetchCanteens,
   } = useQuery<any[]>({
     queryKey: ["m-canteens"],
+    staleTime: 30_000,
     queryFn: async () => {
       const data = await canteensApi.listCanteens();
       saveCachedCanteens(data);
       return data;
     },
-    refetchInterval: isOnline ? 10000 : false,
+    refetchInterval: isOnline ? MOBILE_POLLING_INTERVALS.canteens : false,
+    refetchIntervalInBackground: false,
   });
   const canteens = liveCanteens.length > 0 ? liveCanteens : cachedCanteens;
   const activeCanteen = canteens.find((c) => c.id === selectedCanteenId) || canteens[0];
@@ -80,8 +81,10 @@ export default function MenuScreen() {
   const { data: categories = [] } = useQuery<any[]>({
     queryKey: ["m-categories", activeCanteen?.id],
     enabled: Boolean(activeCanteen?.id),
+    staleTime: 180_000,
     queryFn: () => menuApi.listCategories(activeCanteen.id),
-    refetchInterval: 8000,
+    refetchInterval: isOnline ? MOBILE_POLLING_INTERVALS.categories : false,
+    refetchIntervalInBackground: false,
   });
 
   const { data: promotions = [] } = useQuery<any[]>({
@@ -99,9 +102,11 @@ export default function MenuScreen() {
     queryKey: ["m-orders"],
     enabled: Boolean(user),
     queryFn: ordersApi.listMyOrders,
-    refetchInterval: 10000,
+      staleTime: 5_000,
+      refetchInterval: (query) => getActiveOrdersPollingInterval(query.state.data, isOnline),
+      refetchIntervalInBackground: false,
   });
-  const liveOrder = myOrders.find((o) => ACTIVE_STATUSES.has(o.status));
+    const liveOrder = myOrders.find((o) => hasActiveOrder([o]));
 
   const { data: profile } = useQuery<any>({
     queryKey: ["m-profile"],
@@ -118,7 +123,9 @@ export default function MenuScreen() {
   } = useQuery<any[]>({
     queryKey: ["m-items", activeCanteen?.id, search, selectedCategoryId, vegFilter, tagFilter, sortBy],
     enabled: Boolean(activeCanteen?.id),
-    refetchInterval: isOnline ? 8000 : false,
+    staleTime: 60_000,
+    refetchInterval: isOnline ? MOBILE_POLLING_INTERVALS.menu : false,
+    refetchIntervalInBackground: false,
     queryFn: async () => {
       const data = await menuApi.listItems(activeCanteen.id, {
         q: search,

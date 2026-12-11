@@ -22,8 +22,8 @@ from app.api.owner.routes import router as owner_router
 from app.api.router import api_router
 from app.core.cache import cache_manager
 from app.core.config import settings
-from app.core.database import SessionLocal, dispose_engine, engine, get_pool_stats
-from app.core.schema_sync import ensure_production_schema
+from app.core.database import SessionLocal, dispose_engine, engine, get_pool_stats, is_serverless_runtime
+from app.core.schema_sync import ensure_production_schema, verify_production_schema
 from app.core.logging import setup_logging
 from app.core.observability import RequestObservabilityMiddleware
 from app.core.rate_limit import PureASGIRateLimitMiddleware, limiter
@@ -40,25 +40,31 @@ async def lifespan(_app: FastAPI):
     ws_manager.set_loop(asyncio.get_running_loop())
     if not os.environ.get("PYTEST_CURRENT_TEST") and settings.ENVIRONMENT.lower() != "test":
         settings.validate_production_secrets()
-        try:
-            ensure_production_schema(engine)
-        except Exception as exc:
-            perf_logger.warning("Cold-start schema sync check failed: %s", exc)
-        try:
-            from app.services.event_engine_service import recover_and_process_events
+        serverless = is_serverless_runtime()
+        if serverless:
+            verify_production_schema(engine)
+        else:
+            try:
+                ensure_production_schema(engine)
+            except Exception as exc:
+                perf_logger.warning("Startup schema synchronization failed: %s", exc)
 
-            with SessionLocal() as recovery_db:
-                rec = recover_and_process_events(
-                    recovery_db,
-                    limit=15,
-                    stale_lock_seconds=120,
-                    worker_id="startup_recovery",
-                    prune_processed_days=None,
-                )
-                if rec.get("recovered_stale_locks") or rec.get("claimed_count"):
-                    perf_logger.info("Startup automation recovery completed: %s", rec)
-        except Exception as exc:
-            perf_logger.warning("Startup automation recovery skipped: %s", exc)
+        if not serverless:
+            try:
+                from app.services.event_engine_service import recover_and_process_events
+
+                with SessionLocal() as recovery_db:
+                    rec = recover_and_process_events(
+                        recovery_db,
+                        limit=15,
+                        stale_lock_seconds=120,
+                        worker_id="startup_recovery",
+                        prune_processed_days=None,
+                    )
+                    if rec.get("recovered_stale_locks") or rec.get("claimed_count"):
+                        perf_logger.info("Startup automation recovery completed: %s", rec)
+            except Exception as exc:
+                perf_logger.warning("Startup automation recovery skipped: %s", exc)
     try:
         limiter_tok = anyio.to_thread.current_default_thread_limiter()
         limiter_tok.total_tokens = max(40, int(settings.ANYIO_THREADPOOL_TOKENS))

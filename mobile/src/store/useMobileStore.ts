@@ -24,12 +24,55 @@ async function getSecure(key: string): Promise<string | null> {
   return await SecureStore.getItemAsync(key);
 }
 
+async function getSecureSafely(key: string): Promise<string | null> {
+  try {
+    return await getSecure(key);
+  } catch (error) {
+    console.warn(`Could not restore local app state for ${key}.`, error);
+    return null;
+  }
+}
+
+function parseStoredJson(raw: string | null, key: string): unknown {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw);
+  } catch (error) {
+    console.warn(`Ignoring invalid local app state for ${key}.`, error);
+    return null;
+  }
+}
+
 export interface MobileUser {
   id: string;
   full_name: string;
   email?: string | null;
   phone?: string | null;
   roles: string[];
+}
+
+function isMobileUser(value: unknown): value is MobileUser {
+  if (!value || typeof value !== "object") return false;
+  const user = value as Record<string, unknown>;
+  return (
+    typeof user.id === "string" &&
+    typeof user.full_name === "string" &&
+    Array.isArray(user.roles) &&
+    user.roles.every((role) => typeof role === "string")
+  );
+}
+
+function parseStringArray(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+}
+
+function parseGuestTokens(value: unknown): Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, string] => typeof entry[1] === "string"
+    )
+  );
 }
 
 interface MobileState {
@@ -60,6 +103,7 @@ interface MobileState {
 }
 
 const MAX_CACHED_ORDERS = 10;
+let hydrationPromise: Promise<void> | null = null;
 
 export const useMobileStore = create<MobileState>((set, get) => ({
   accessToken: null,
@@ -76,118 +120,93 @@ export const useMobileStore = create<MobileState>((set, get) => ({
   onboardingSeen: false,
   hydrated: false,
 
-  hydrate: async () => {
-    const [
-      access,
-      refresh,
-      userRaw,
-      guestTokRaw,
-      guestSess,
-      orderKeysRaw,
-      onboardingRaw,
-      canteensRaw,
-      menuKeysRaw,
-    ] = await Promise.all([
-      getSecure("cb_access"),
-      getSecure("cb_refresh"),
-      getSecure("cb_user"),
-      getSecure("cb_guest_tokens"),
-      getSecure("cb_guest_session"),
-      getSecure("cb_order_keys"),
-      getSecure("cb_onboarding_seen"),
-      getSecure("cb_cached_canteens"),
-      getSecure("cb_cached_menu_keys"),
-    ]);
+  hydrate: () => {
+    if (get().hydrated) return Promise.resolve();
+    if (hydrationPromise) return hydrationPromise;
 
-    let finalGuestSess = guestSess;
-    if (!finalGuestSess) {
-      finalGuestSess = "cb-mob-" + Math.random().toString(36).slice(2) + Date.now().toString(36);
-      await setSecure("cb_guest_session", finalGuestSess).catch(() => {});
-    }
+    hydrationPromise = (async () => {
+      const [
+        access,
+        refresh,
+        userRaw,
+        guestTokRaw,
+        guestSess,
+        orderKeysRaw,
+        onboardingRaw,
+        canteensRaw,
+        menuKeysRaw,
+      ] = await Promise.all([
+        getSecureSafely("cb_access"),
+        getSecureSafely("cb_refresh"),
+        getSecureSafely("cb_user"),
+        getSecureSafely("cb_guest_tokens"),
+        getSecureSafely("cb_guest_session"),
+        getSecureSafely("cb_order_keys"),
+        getSecureSafely("cb_onboarding_seen"),
+        getSecureSafely("cb_cached_canteens"),
+        getSecureSafely("cb_cached_menu_keys"),
+      ]);
 
-    let validAccess = access;
-    let validRefresh = refresh;
-    let validUser: MobileUser | null = userRaw ? JSON.parse(userRaw) : null;
-
-    if (validAccess) {
-      try {
-        const meRes = await axios.get(`${API_URL}/auth/me`, {
-          headers: { Authorization: `Bearer ${validAccess}` },
-          timeout: 6000,
+      let finalGuestSess = guestSess;
+      if (!finalGuestSess) {
+        finalGuestSess = "cb-mob-" + Math.random().toString(36).slice(2) + Date.now().toString(36);
+        await setSecure("cb_guest_session", finalGuestSess).catch((error) => {
+          console.warn("Could not persist the guest session identifier.", error);
         });
-        validUser = meRes.data;
-      } catch (err: any) {
-        if (err?.response?.status === 401 && validRefresh) {
-          try {
-            const refRes = await axios.post(`${API_URL}/auth/refresh`, { refresh_token: validRefresh }, { timeout: 6000 });
-            validAccess = refRes.data.access_token;
-            validRefresh = refRes.data.refresh_token;
-            validUser = refRes.data.user;
-            await setSecure("cb_access", validAccess);
-            await setSecure("cb_refresh", validRefresh);
-            await setSecure("cb_user", JSON.stringify(validUser));
-          } catch {
-            validAccess = null;
-            validRefresh = null;
-            validUser = null;
-            await setSecure("cb_access", null);
-            await setSecure("cb_refresh", null);
-            await setSecure("cb_user", null);
-          }
-        }
       }
-    }
 
-    const keys: string[] = orderKeysRaw ? JSON.parse(orderKeysRaw) : [];
-    const loadedOrders: Record<string, any> = {};
-    await Promise.all(
-      keys.map(async (ordNo) => {
-        const raw = await getSecure(`cb_order_${ordNo}`).catch(() => null);
-        if (raw) {
-          try {
-            loadedOrders[ordNo] = JSON.parse(raw);
-          } catch {
-            // ignore corrupted entry
+      const parsedUser = parseStoredJson(userRaw, "cb_user");
+      const parsedCanteens = parseStoredJson(canteensRaw, "cb_cached_canteens");
+      const parsedOrders = parseStringArray(parseStoredJson(orderKeysRaw, "cb_order_keys"));
+      const parsedMenus = parseStringArray(parseStoredJson(menuKeysRaw, "cb_cached_menu_keys"));
+      const parsedGuestTokens = parseGuestTokens(parseStoredJson(guestTokRaw, "cb_guest_tokens"));
+
+      const validUser = isMobileUser(parsedUser) ? parsedUser : null;
+      const loadedCanteens = Array.isArray(parsedCanteens) ? parsedCanteens : [];
+      const loadedOrders: Record<string, any> = {};
+      await Promise.all(
+        parsedOrders.slice(-MAX_CACHED_ORDERS).map(async (ordNo) => {
+          const cachedOrder = parseStoredJson(await getSecureSafely(`cb_order_${ordNo}`), `cb_order_${ordNo}`);
+          if (cachedOrder && typeof cachedOrder === "object" && !Array.isArray(cachedOrder)) {
+            loadedOrders[ordNo] = cachedOrder;
           }
-        }
-      })
-    );
+        })
+      );
 
-    let loadedCanteens: any[] = [];
-    if (canteensRaw) {
-      try {
-        loadedCanteens = JSON.parse(canteensRaw);
-      } catch {
-        loadedCanteens = [];
+      const loadedMenus: Record<string, any[]> = {};
+      await Promise.all(
+        parsedMenus.slice(-4).map(async (cid) => {
+          const cachedMenu = parseStoredJson(
+            await getSecureSafely(`cb_cached_menu_${cid}`),
+            `cb_cached_menu_${cid}`
+          );
+          if (Array.isArray(cachedMenu)) loadedMenus[cid] = cachedMenu;
+        })
+      );
+
+      set({
+        accessToken: access,
+        refreshToken: refresh,
+        user: validUser,
+        guestSessionId: finalGuestSess,
+        guestOrderTokens: parsedGuestTokens,
+        cachedOrders: loadedOrders,
+        cachedCanteens: loadedCanteens,
+        cachedMenuByCanteen: loadedMenus,
+        onboardingSeen: onboardingRaw === "true",
+        hydrated: true,
+      });
+
+      if (access) {
+        void revalidateStoredSession(access, refresh).catch((error) => {
+          console.warn("Could not revalidate the stored mobile session.", error);
+        });
       }
-    }
-    const menuKeys: string[] = menuKeysRaw ? (() => { try { return JSON.parse(menuKeysRaw); } catch { return []; } })() : [];
-    const loadedMenus: Record<string, any[]> = {};
-    await Promise.all(
-      menuKeys.slice(-4).map(async (cid) => {
-        const raw = await getSecure(`cb_cached_menu_${cid}`).catch(() => null);
-        if (raw) {
-          try {
-            loadedMenus[cid] = JSON.parse(raw);
-          } catch {
-            // ignore corrupted entry
-          }
-        }
-      })
-    );
-
-    set({
-      accessToken: validAccess,
-      refreshToken: validRefresh,
-      user: validUser,
-      guestSessionId: finalGuestSess,
-      guestOrderTokens: guestTokRaw ? JSON.parse(guestTokRaw) : {},
-      cachedOrders: loadedOrders,
-      cachedCanteens: loadedCanteens,
-      cachedMenuByCanteen: loadedMenus,
-      onboardingSeen: onboardingRaw === "true",
-      hydrated: true,
+    })().finally(() => {
+      hydrationPromise = null;
     });
+
+    return hydrationPromise;
   },
   markOnboardingSeen: async () => {
     set({ onboardingSeen: true });
@@ -286,3 +305,55 @@ export const useMobileStore = create<MobileState>((set, get) => ({
   },
   setOnlineStatus: (isOnline) => set({ isOnline }),
 }));
+
+async function revalidateStoredSession(access: string, refresh: string | null): Promise<void> {
+  const isCurrentSession = () => {
+    const state = useMobileStore.getState();
+    return state.accessToken === access && state.refreshToken === refresh;
+  };
+
+  try {
+    const response = await axios.get(`${API_URL}/auth/me`, {
+      headers: { Authorization: `Bearer ${access}` },
+      timeout: 6000,
+    });
+    if (!isCurrentSession()) return;
+    useMobileStore.setState({ user: response.data, isOnline: true });
+    await setSecure("cb_user", JSON.stringify(response.data));
+    return;
+  } catch (error) {
+    const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+    if (!axios.isAxiosError(error) || !error.response) {
+      useMobileStore.getState().setOnlineStatus(false);
+      return;
+    }
+    if (status !== 401) return;
+  }
+
+  if (!refresh) {
+    if (isCurrentSession()) await useMobileStore.getState().logout(true);
+    return;
+  }
+
+  try {
+    const response = await axios.post(
+      `${API_URL}/auth/refresh`,
+      { refresh_token: refresh },
+      { timeout: 6000 }
+    );
+    if (!isCurrentSession()) return;
+    await useMobileStore.getState().setAuth(
+      response.data.access_token,
+      response.data.refresh_token,
+      response.data.user
+    );
+    useMobileStore.getState().setOnlineStatus(true);
+  } catch (error) {
+    const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+    if ([400, 401, 403].includes(status ?? 0)) {
+      if (isCurrentSession()) await useMobileStore.getState().logout(true);
+    } else if (!axios.isAxiosError(error) || !error.response) {
+      useMobileStore.getState().setOnlineStatus(false);
+    }
+  }
+}

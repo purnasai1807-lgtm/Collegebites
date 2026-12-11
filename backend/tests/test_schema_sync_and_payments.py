@@ -1,6 +1,29 @@
+import pytest
 from sqlalchemy import create_engine, inspect, text
 
-from app.core.schema_sync import ensure_production_schema
+from app.core.schema_sync import ensure_production_schema, verify_production_schema
+
+
+def test_serverless_schema_check_requires_a_migrated_database(tmp_path):
+    eng = create_engine(f"sqlite:///{(tmp_path / 'unmigrated.db').as_posix()}")
+
+    with pytest.raises(RuntimeError, match="not migrated"):
+        verify_production_schema(eng)
+
+    assert inspect(eng).get_table_names() == []
+
+
+def test_serverless_schema_check_rejects_stale_revision_without_mutating_database(tmp_path):
+    eng = create_engine(f"sqlite:///{(tmp_path / 'stale.db').as_posix()}")
+    with eng.begin() as conn:
+        conn.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)"))
+        conn.execute(text("INSERT INTO alembic_version (version_num) VALUES ('old_revision')"))
+
+    with pytest.raises(RuntimeError, match="revision mismatch"):
+        verify_production_schema(eng)
+
+    with eng.connect() as conn:
+        assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "old_revision"
 
 
 def test_schema_sync_upgrades_unmigrated_receipts_and_printing_idempotently(tmp_path):
