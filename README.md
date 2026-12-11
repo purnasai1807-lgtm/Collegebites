@@ -205,19 +205,6 @@ Deployment & Quality Assurance Engineer
 - Assisted in troubleshooting deployment-related issues.
 - Supported application stability and release validation.
 
-4. Shushath
-
-Data Analytics & Quality Assurance Analyst
-- Worked on data analysis related to cafeteria orders and transactions.
-- Assisted in organizing and interpreting operational data.
-- Identified meaningful trends and patterns in order data.
-- Supported data validation and reporting activities.
-- Tested application functionality and individual modules.
-- Verified dashboard metrics and analytical results.
-- Identified bugs and inconsistencies during testing.
-- Supported overall application quality and reliability.
----
-
 ## 🚀 Project Vision
 
 Our vision is to transform traditional college cafeterias into digitally managed food-service environments.
@@ -233,20 +220,6 @@ The long-term goal is to develop a scalable solution that can support the evolvi
 **Status: Active Development**
 
 CollegeBites is undergoing continuous development, testing, and improvement. Features and workflows are refined based on application requirements and testing results.
-
----
-
-## 🤝 Contributions
-
-We welcome suggestions, feedback, bug reports, and improvements.
-
-To contribute:
-
-1. Fork this repository.
-2. Create a new feature branch.
-3. Implement your changes.
-4. Test your changes.
-5. Submit a pull request with a clear description.
 
 ---
 
