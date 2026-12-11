@@ -72,6 +72,12 @@ CollegeBites focuses on protecting the following areas:
 * Dependency updates.
 * Monitoring and operational reliability.
 
+### 7. Automated Dependency and Secret Scanning
+* GitHub Actions runs Gitleaks on pushes, pull requests, and a weekly schedule.
+* Python requirements and the frontend, mobile, and end-to-end npm lockfiles are audited in CI.
+* High and critical dependency findings fail the security workflow; review and upgrade affected packages before promoting a release.
+* A clean scan does not replace account-level security controls, production configuration review, or deployment verification.
+
 ## Responsible Disclosure
 
 Security researchers and contributors are requested to:
