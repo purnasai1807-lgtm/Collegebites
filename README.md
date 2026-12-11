@@ -15,7 +15,7 @@ CollegeBites is a campus cafeteria ordering and operations platform with a custo
 
 ### Backend
 
-Requires Python 3.13 or a compatible supported Python version, PostgreSQL, and the settings described in `backend/.env.example`.
+Requires a Python version supported by the backend dependencies, PostgreSQL, and the settings described in `backend/.env.example`.
 
 ```powershell
 cd backend

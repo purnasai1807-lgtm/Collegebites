@@ -25,11 +25,12 @@ This update reduces avoidable mobile API traffic and launch latency, prevents se
 
 | Area | Result | Scope |
 |---|---|---|
-| Backend targeted tests | **17 passed** | SQLite test database; includes schema/startup and production-configuration regressions. PostgreSQL integration behavior is not covered by this run. |
+| Backend targeted tests | **10 passed** | SQLite test database; includes schema/startup and production-configuration regressions. PostgreSQL integration behavior is not covered by this run. |
 | Mobile typecheck | **Passed** | `npm run typecheck`. |
 | Mobile polling tests | **2 passed** | Covers active order, offline state, and malformed/non-active order data. |
 | Expo Android export | **Passed** | 1,602 modules; 5.34 MB Hermes bundle. This is a bundle export, not physical-device validation. |
-| Web frontend | **Previously verified** | Typecheck passed, 21 tests passed, production build passed, and the dependency audit reported 0 vulnerabilities. No web frontend source was changed in this update. |
+| Web frontend | **Passed** | Typecheck passed, 21 tests passed, production build succeeded in 15.41 seconds (2,197 modules; entry bundle 52.94 kB gzip), and `npm audit` reported 0 vulnerabilities. No web frontend source was changed in this update. |
+| Mobile dependency audit | **Unresolved** | `npm audit` reported 49 vulnerabilities: 41 moderate, 7 high, and 1 critical. Remediation requires a planned Expo SDK upgrade; no forced upgrade was applied. |
 | Migration head | **Verified** | `alembic heads` reports the single current head `6e7f8a9b0c1d`, which revises `5d6e7f8a9b0c`. |
 
 ## Open risks and release blockers
