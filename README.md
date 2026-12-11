@@ -10,6 +10,17 @@ CollegeBites is designed around two cafeteria counters, with centralized order a
 
 --
 
+
+## 🔒 Copyright & Proprietary Software
+
+Copyright © 2026 CollegeBites Project Contributors. All rights reserved.
+
+CollegeBites is proprietary software. Public repository visibility does not grant permission to copy, reproduce, modify, redistribute, fork, or commercially use its source code without prior written authorization from the applicable copyright owner(s).
+
+Third-party dependencies remain subject to their respective licenses.
+
+See [LICENSE](LICENSE) for details.
+
 ## 🎯 Project Objectives
 
 - Digitize the college cafeteria ordering process.
