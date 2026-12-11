@@ -164,6 +164,8 @@ Deployment & Quality Assurance Engineer
 * Assisted in troubleshooting deployment-related issues.
 * Supported application stability and release validation.
 
+---
+
 ## 🚀 Project Vision
 
 Our vision is to transform traditional college cafeterias into digitally managed food-service environments.
@@ -199,6 +201,8 @@ AI-driven cafeteria optimization.
 
 Features documented as planned or evolving should not be interpreted as completed or production-certified functionality.
 
+---
+
 📜 Intellectual Property and Copyright
 
 Copyright © 2026 CollegeBites Project Contributors. All rights reserved.
@@ -227,6 +231,7 @@ All rights remain reserved by the respective copyright holders.
 
 See the repository's LICENSE file for the complete legal terms.
 
+---
 ⭐ Project Philosophy
 
 Building more than a cafeteria application — creating an intelligent digital infrastructure for the future of campus food services.
