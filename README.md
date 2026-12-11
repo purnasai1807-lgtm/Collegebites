@@ -88,6 +88,24 @@ Contributions:
 - Business Intelligence dashboard enhancements.
 - Owner dashboard file restoration and maintenance.
 
+Team Structure
+
+Member
+
+Primary Responsibility
+
+Purna Sai Avvaru
+
+Team Leadership & Core Development
+
+Srikar
+
+Frontend & Owner Dashboard
+
+Chirra Harshini
+
+Admin UI & Business Intelligence Dashboard
+
 ## 📄 License & Copyright
 
 Copyright © 2026 CollegeBites Project Contributors. All rights reserved.
