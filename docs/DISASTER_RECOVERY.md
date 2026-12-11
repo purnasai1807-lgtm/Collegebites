@@ -21,7 +21,7 @@
    ```bash
    pg_restore --clean --if-exists --no-owner --dbname="$STAGING_DB_URL" collegebites_YYYYMMDD_HHMMSS.dump
    ```
-3. Run `alembic current` and verify schema head matches `f6a7b8c9d0e1`.
+3. Run `alembic current` and verify schema head matches `6e7f8a9b0c1d`.
 4. Verify PostgreSQL `order_number_seq` and `invoice_number_seq` resynchronization (`backup_service.restore_backup` automatically runs `setval(...)` on PostgreSQL post-restore), verify critical row counts (`orders`, `payments`, `stock_batches`, `food_safety_inspections`, `production_batches`, `audit_logs`), and run read-only smoke queries against `/health/ready`, `/api/v1/canteens`, and `/api/v1/reports/dashboard`.
 5. Destroy the temporary staging restore database once verified.
 

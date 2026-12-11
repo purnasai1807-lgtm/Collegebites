@@ -1,6 +1,6 @@
 # CollegeBites — PostgreSQL Database Schema
 
-Generated from SQLAlchemy metadata (PostgreSQL + Alembic revision `f6a7b8c9d0e1`, head).
+Generated from SQLAlchemy metadata. Current Alembic head: `6e7f8a9b0c1d` (`6e7f8a9b0c1d_customer_qr_expiry_and_delay_extension.py`).
 
 All monetary values use exact `NUMERIC(12, 2)` / `NUMERIC(10, 2)` decimal types (`Money`), quantities use `NUMERIC(12, 3)` (`QuantityNumeric`), and no refund tables or endpoints exist anywhere in the schema.
 

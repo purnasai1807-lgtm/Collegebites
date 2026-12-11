@@ -1,7 +1,9 @@
-# CollegeBites — Frontend & Mobile Audit Report
+# Historical CollegeBites Frontend & Mobile Audit Report
+
+> This snapshot's build/test counts are historical and predate the current dependency versions. The current upgrade's web/mobile verification evidence is recorded in `PRODUCTION_ENGINEERING_UPGRADE_REPORT.md`.
 
 ## 1. Architecture, Resilience & Code-Splitting Health
-- **Web Frontend (`frontend/`):** React 18 + TypeScript + Vite 5 + Tailwind CSS + TanStack React Query + Zustand + Recharts + Lucide icons.
+- **Web Frontend (`frontend/`):** React 18 + TypeScript + Vite 7.3.8 + Tailwind CSS + TanStack React Query + Zustand + Recharts + Lucide icons.
 - **Mobile App (`mobile/`):** Expo Router + React Native + TypeScript (`tsc --noEmit` verified **0 errors**).
 - **Global Error Resilience:** Added React `ErrorBoundary` (`frontend/src/components/common/ErrorBoundary.tsx`) wrapping the entire application in `frontend/src/App.tsx` so runtime component errors fail gracefully with recovery controls instead of white-screening.
 - **Route-Level Code Splitting (`frontend/src/App.tsx`):** Every heavy staff, admin, inventory, kitchen, food-safety, notification, and AI assistant workspace is lazy-loaded via `React.lazy(...)` + `<Suspense>`, keeping customer storefront landing loads fast and avoiding eager download of Recharts or QR scanner bundles.

@@ -3,7 +3,7 @@
 ## 1. Scope & Inventory
 - **Framework:** FastAPI + SQLAlchemy 2.0 + Alembic + Pydantic v2 + ReportLab + OpenPyXL + Celery/Redis.
 - **Total Mounted ASGI Routes:** **412 routes** across **35 routers** (`402` `/api/v1/*` HTTP endpoints + `6` root/health/OpenAPI routes + `4` WebSocket routes under `/api/v1/ws/*`) backed by **132 SQLAlchemy tables**.
-- **Alembic Schema Head:** Single clean head `f6a7b8c9d0e1` (`f6a7b8c9d0e1_razorpay_only_and_live_otp.py`, chaining cleanly off `e5f6a7b8c9d0` which creates lock-free PostgreSQL sequences `order_number_seq` and `invoice_number_seq`).
+- **Alembic Schema Head:** Single current head `6e7f8a9b0c1d` (`6e7f8a9b0c1d_customer_qr_expiry_and_delay_extension.py`, revising `5d6e7f8a9b0c`). Confirm with `cd backend && alembic heads`.
 - **Payment & Auth Policy Compliance:** Razorpay-only online payments (Stripe fully removed while preserving historical payment/ledger records) + Live OTP Authentication (`dev_otp` and `OTP_TEST_ECHO` permanently removed; real SMTP/Resend/SendGrid/SMS delivery enforced).
 
 ## 2. Critical Defects Identified & Remediated During Audit (Phases 35–37)

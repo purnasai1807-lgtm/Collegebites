@@ -1,6 +1,6 @@
 # CollegeBites Mobile Application (Android & iOS — Expo React Native)
 
-Shared-backend customer & QR mobile app for **CollegeBites**, connecting directly to the same FastAPI + PostgreSQL + Redis backend as the CollegeBites Web platform (`https://collegebites-smart-campus.vercel.app`).
+Shared-backend customer & QR mobile app for **CollegeBites**, connecting to the same FastAPI + PostgreSQL + Redis backend as the web platform. The configured production URL is not a guarantee of current host/account availability; see the [current readiness report](../docs/PRODUCTION_ENGINEERING_UPGRADE_REPORT.md).
 
 ## Architecture & Shared Backend Connection
 
@@ -28,6 +28,12 @@ npm run android   # Android Emulator or USB device via ADB
 npm run ios       # iOS Simulator (macOS Xcode required)
 npm run web       # Browser Expo Web
 ```
+
+## Startup and data refresh
+
+- Persisted session state is restored before network revalidation, so launch does not wait for a live auth request. Protected API operations still require server authorization.
+- Canteen, category, and menu data refresh every 60, 300, and 120 seconds respectively. Order polling runs every 15 seconds only while online and a tracked active order exists.
+- Run `npm test` for the polling policy regression tests and `npm run typecheck` for the TypeScript check.
 
 ## Connecting a Physical Android / iOS Device
 

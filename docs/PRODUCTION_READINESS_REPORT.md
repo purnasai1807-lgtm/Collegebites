@@ -1,6 +1,8 @@
-# CollegeBites — Production Readiness Assessment Report
+# Historical CollegeBites Production Readiness Assessment
 
-**Branch:** `enterprise-platform-upgrade`  
+> This report contains an earlier readiness snapshot and is not the current release assessment. Its branch, migration-head, and environment claims are historical and were not revalidated for this upgrade. See [the current production engineering report](PRODUCTION_ENGINEERING_UPGRADE_REPORT.md) for audited status and verified evidence.
+
+**Historical branch:** `enterprise-platform-upgrade`
 **Alembic Schema Head:** `f6a7b8c9d0e1` (chaining off `e5f6a7b8c9d0`)  
 **Mounted FastAPI ASGI Routes:** `412` (`402` `/api/v1/*` HTTP + `6` root/health/OpenAPI + `4` WebSockets) across `35` routers and `132` SQLAlchemy tables  
 **Policy Precedence Preserved:** Razorpay-only online payments (Stripe permanently removed with historical ledger intact) + Live OTP Authentication (`dev_otp`/`OTP_TEST_ECHO` removed), Exact Listed Pricing (zero discounts/coupons/extra checkout tax), Fixed Two-Counter Cafeteria (`Main Canteen` + `Snacks & Bakery Counter`), No-Refund & No-Cash policies.  

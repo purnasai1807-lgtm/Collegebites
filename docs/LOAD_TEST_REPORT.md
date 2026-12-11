@@ -1,9 +1,11 @@
-# CollegeBites — 400 Concurrent Users Load Test Report
+# Historical CollegeBites — 400 Concurrent Users Load Test Report
+
+> Historical local report, not a current production-capacity claim. The 400-VU results below were not reproduced during the current upgrade. The checked-in `performance-testing/raw-results/staging_load_vu_1000.json` instead records 24,459 requests with 24,459 5xx errors and 0 successful checks; 1,000-VU capacity is not verified. See `PRODUCTION_ENGINEERING_UPGRADE_REPORT.md` for current status.
 
 ## Test Environment & Methodology
 - **Script:** `performance-testing/k6-test-scripts/07_master_400vu_campus_load.js`
 - **Tooling:** Grafana k6 (`performance-testing/bin/k6.exe`)
-- **Backend Stack:** FastAPI + SQLAlchemy 2 running on 4 Uvicorn workers (`127.0.0.1:8010`), Alembic head `4c5d6e7f8a9b`
+- **Backend Stack:** FastAPI + SQLAlchemy 2 running on 4 Uvicorn workers (`127.0.0.1:8010`), migration head at the time of this historical report was `4c5d6e7f8a9b`
 - **Database:** Local PostgreSQL 18 (`max_connections=250`, `DB_POOL_SIZE=15`, `DB_MAX_OVERFLOW=20`)
 - **Cache:** L1 in-memory cache enabled (`CACHE_ENABLED=true`, `REDIS_URL=memory://`)
 - **Rate Limiting:** Disabled (`RATE_LIMIT_ENABLED=false`) during local loopback concurrency benchmarking so single-IP `127.0.0.1` traffic measures actual backend + PostgreSQL throughput rather than per-IP anti-abuse throttling (production keeps `RATE_LIMIT_ENABLED=true`).
