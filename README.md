@@ -44,9 +44,6 @@ This architecture supports consistent data management and coordinated operations
 - Improve operational efficiency.
 - Maintain secure and consistent transactions.
 - Deliver a fast and responsive user experience.
-- Engineer the platform to support 1,000+ concurrent users.
-
-**Scalability target:** 1,000+ concurrent users, subject to infrastructure validation and load-testing evidence.
 
 ## 👥 Team & Contributors
 
