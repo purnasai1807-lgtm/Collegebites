@@ -107,58 +107,6 @@ CollegeBites follows a modular application architecture.
 
 ---
 
-## 🛠️ Technology Stack
-
-### Frontend
-
-* React.js
-* TypeScript
-* Vite
-* Tailwind CSS
-* TanStack Query
-* Zustand
-* Recharts
-* Framer Motion
-* Axios
-
-### Backend
-
-* Python
-* FastAPI
-* Pydantic
-* SQLAlchemy
-* Alembic
-
-### Database & Infrastructure
-
-* PostgreSQL
-* Redis
-* Celery
-* WebSockets
-
-### Mobile Application
-
-* React Native
-* Expo
-* TypeScript
-* Expo Router
-* Expo SecureStore
-* Expo Camera
-
-### Integrations & Tools
-
-* Razorpay
-* Git
-* GitHub
-* Vercel
-* Pytest
-* Vitest
-* Playwright
-
-**Technology Stack Note:** The technology list reflects dependencies and configuration found in the supplied project repository. Actual deployed services and working integrations depend on environment configuration.
-
----
-
 ## 🔄 Core Application Workflow
 
 1. Student opens CollegeBites.
