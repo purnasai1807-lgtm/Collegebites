@@ -17,12 +17,30 @@ class RedisManager:
     def __init__(self, url: str):
         self.url = url
         self._client: Optional[redis.Redis] = None
+        self._using_fallback = False
+
+    def health_status(self) -> str:
+        """Report whether Redis is shared, using a local fallback, or unavailable."""
+        if self._using_fallback or not self.url or self.url.startswith("memory://"):
+            return "fallback"
+        try:
+            client = self.get_client()
+        except redis.exceptions.RedisError:
+            return "error"
+        if self._using_fallback:
+            return "fallback"
+        try:
+            client.ping()
+        except redis.exceptions.RedisError:
+            return "error"
+        return "connected"
 
     def get_client(self) -> redis.Redis:
         if self._client is not None:
             return self._client
         if not self.url or self.url.startswith("memory://"):
             self._client = fakeredis.FakeRedis(decode_responses=True)
+            self._using_fallback = True
         else:
             client = redis.from_url(
                 self.url,
@@ -39,6 +57,7 @@ class RedisManager:
                 except redis.exceptions.RedisError:
                     logger.warning("Redis unavailable at %s in development; falling back to FakeRedis", self.url)
                     client = fakeredis.FakeRedis(decode_responses=True)
+                    self._using_fallback = True
             self._client = client
         return self._client
 
@@ -63,6 +82,10 @@ def get_redis_manager() -> RedisManager:
 
 def get_redis() -> redis.Redis:
     return get_redis_manager().get_client()
+
+
+def get_redis_health_status() -> str:
+    return get_redis_manager().health_status()
 
 
 def safe_redis(op: Callable[[redis.Redis], _T], default: Optional[_T] = None) -> Optional[_T]:

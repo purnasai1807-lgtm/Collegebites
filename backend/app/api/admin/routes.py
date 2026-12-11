@@ -24,7 +24,8 @@ from app.core.permissions import (
     require_roles,
     scoped_canteen_for_principal,
 )
-from app.core.redis_client import get_redis
+from app.core.observability import request_metrics
+from app.core.redis_client import get_redis_health_status
 from app.models.auth import (
     Permission,
     RefreshToken,
@@ -657,11 +658,7 @@ def system_health(
     except Exception:
         db_ok = False
 
-    redis_ok = True
-    try:
-        get_redis().ping()
-    except Exception:
-        redis_ok = False
+    redis_status = get_redis_health_status()
 
     total_orders = db.scalar(select(func.count(Order.id))) or 0
     total_payments = db.scalar(select(func.count(Payment.id))) or 0
@@ -671,11 +668,12 @@ def system_health(
     from app.core.database import get_pool_stats
 
     return {
-        "status": "healthy" if (db_ok and redis_ok) else "degraded",
+        "status": "healthy" if (db_ok and redis_status == "connected") else "degraded",
         "database": "connected" if db_ok else "error",
-        "redis": "connected" if redis_ok else "error",
+        "redis": redis_status,
         "db_pool": get_pool_stats(),
         "cache": cache_manager.get_stats(),
+        "api_metrics": request_metrics.snapshot(),
         "total_orders": total_orders,
         "total_payments": total_payments,
         "total_users": total_users,

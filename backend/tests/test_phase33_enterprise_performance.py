@@ -220,7 +220,7 @@ def test_redis_unavailable_graceful_fallback_and_health_ready(client, clean_db_a
 
     cache_manager.reset_all()
     with patch("app.core.cache.get_redis", return_value=_BrokenRedis()), patch(
-        "app.main.get_redis", return_value=_BrokenRedis()
+        "app.main.get_redis_health_status", return_value="fallback"
     ):
         r_c = client.get("/api/v1/canteens")
         assert r_c.status_code == 200

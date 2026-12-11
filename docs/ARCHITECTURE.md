@@ -32,3 +32,8 @@ Customer / Guest / QR Scan / Walk-in POS
   -> Pickup Counter: Scan QR or Manual Token -> Verify Payment/Canteen/Counter/READY/Uncollected
   -> Separate Handover Confirmation -> COMPLETED + Audit Log
 ```
+
+## 5. Runtime Observability and Redis Degradation
+- `X-Request-ID` and `X-Response-Time-Ms` are attached to HTTP responses. The backend keeps a bounded, process-local 15-minute request sample and exposes request/error counts and p50/p95/p99 latency through the role-protected `/api/v1/admin/health` endpoint.
+- These API metrics are per process and are reset on restart; they are not a replacement for centralized telemetry or alerting and must not be interpreted as fleet-wide production measurements.
+- `/health/ready` and `/api/v1/admin/health` distinguish a connected external Redis service, an in-memory fallback, and an unavailable configured Redis service. PostgreSQL remains the source of truth; a Redis fallback is observable degradation, not a payment/order success signal.

@@ -110,6 +110,12 @@ def test_01_notification_center_and_correlation_id(client):
     assert h_resp.status_code == 200
     assert h_resp.headers.get("x-request-id") == "cb-trace-001"
 
+    ops_health = client.get("/api/v1/admin/health", headers=ctx["admin"])
+    assert ops_health.status_code == 200
+    api_metrics = ops_health.json()["api_metrics"]
+    assert api_metrics["request_count"] >= 1
+    assert api_metrics["p95_ms"] >= 0
+
     # Customer cannot broadcast system maintenance
     r_forbid = client.post(
         "/api/v1/notifications/system-maintenance",
