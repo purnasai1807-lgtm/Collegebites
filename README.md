@@ -1,49 +1,65 @@
-# CollegeBites
+# 🍔 CollegeBites
 
-CollegeBites is a campus cafeteria ordering and operations platform with a customer web app, an Expo mobile app, and a FastAPI backend. Staff and campus owners use the same API and business rules for ordering, kitchen operations, pickup, inventory, and reporting.
+### Smart Campus Cafeteria Management & Food Ordering Platform
 
-## Repository layout
+CollegeBites is a digital cafeteria platform designed to simplify food ordering, payments, kitchen operations, and pickup management through a unified web and Android application.
 
-- `backend/` — FastAPI API, SQLAlchemy models, Alembic migrations, and pytest suite.
-- `frontend/` — React, TypeScript, and Vite web app.
-- `mobile/` — Expo Router and React Native app for Android, iOS, and web.
-- `print-agent/` — local ESC/POS printing service.
-- `docs/` — architecture, operations, deployment, and readiness documentation.
-- `performance-testing/` — k6 load-test scripts and stored results.
+## ✨ Key Features
 
-## Local development
+- **Digital Ordering:** Browse menus, manage carts, and place orders.
+- **Online Payments:** Secure payment processing and verification.
+- **QR-Based Pickup:** Token generation and QR-based order verification.
+- **Kitchen Management:** Real-time order processing and status updates.
+- **Counter Management:** Centralized operations across two counters.
+- **Inventory Management:** Food availability and stock monitoring.
+- **Owner Dashboard:** Revenue, sales, analytics, and reports.
+- **AI Analytics:** Demand forecasting and operational insights.
+- **Mobile Application:** Integrated Android application.
 
-### Backend
+## 🛠️ Technology Stack
 
-Requires a Python version supported by the backend dependencies, PostgreSQL, and the settings described in `backend/.env.example`.
+| Component | Technologies |
+|---|---|
+| Frontend | React, TypeScript, Vite, Tailwind CSS |
+| Backend | Python, FastAPI |
+| Database | PostgreSQL, Neon |
+| Caching | Redis |
+| Mobile | React Native, Expo |
+| Payments | Payment Gateway Integration |
+| Deployment | Vercel |
+| Testing | Pytest, Vitest, Playwright, k6 |
 
-```powershell
-cd backend
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-Copy-Item .env.example .env
-# Configure DATABASE_URL and required local settings in .env.
-alembic upgrade head
-uvicorn app.main:app --reload
-```
+## 🏗️ Architecture
 
-### Web app
+CollegeBites uses a shared backend architecture connecting web and mobile applications to centralized APIs, database services, payment processing, and cafeteria operations.
 
-```powershell
-cd frontend
-npm ci
-npm run dev
-```
+## 🎯 Project Goals
 
-### Mobile app
+- Simplify campus cafeteria operations.
+- Reduce ordering and pickup delays.
+- Improve operational efficiency.
+- Maintain secure and consistent transactions.
+- Optimize application performance.
+- Engineer the platform for 1,000+ concurrent users.
 
-```powershell
-cd mobile
-npm ci
-Copy-Item .env.example .env
-# Set EXPO_PUBLIC_API_URL to the reachable backend URL.
-npm run start
-```
+*Note: 1,000+ concurrent users is the engineering target, subject to load-testing verification.*
 
-For detailed environment, migration, deployment, and smoke-test instructions, see [the deployment guide](docs/DEPLOYMENT_GUIDE.md). For current validation evidence and known release blockers, see [the production engineering report](docs/PRODUCTION_ENGINEERING_UPGRADE_REPORT.md).
+## 👨‍💻 Contributors
+
+| Contributor | Role |
+|---|---|
+| **Purna Sai Avvaru** | Project Developer – Backend Development |
+| **Srikar** | DevOps Engineer |
+| **Chirra Harshini** | Python, SQL, ML & Data Analytics; Testing and System Design |
+
+## 📄 License & Copyright
+
+Copyright © 2026 CollegeBites Project Contributors. All rights reserved.
+
+CollegeBites is proprietary software. Unauthorized copying, modification, redistribution, or commercial use is prohibited.
+
+See [LICENSE](LICENSE) for details.
+
+---
+
+**CollegeBites — Smarter Ordering. Faster Service. Better Campus Experience.**
