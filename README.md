@@ -48,9 +48,9 @@ CollegeBites uses a shared backend architecture connecting web and mobile applic
 
 | Contributor | Role |
 |---|---|
-| **Purna Sai Avvaru** | Project Developer – Backend Development |
+| **Purna Sai Avvaru(Team Lead)** | Project Developer – Backend Development |
 | **Srikar** | DevOps Engineer |
-| **Chirra Harshini** | Python, SQL, ML & Data Analytics; Testing and System Design |
+| **Chirra Harshini** | Data Analytics; Testing and System Design |
 
 ## 📄 License & Copyright
 
