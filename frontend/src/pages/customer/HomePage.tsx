@@ -111,7 +111,7 @@ export const HomePage: React.FC = () => {
     staleTime: 60_000,
     refetchInterval: isOnline ? 120_000 : false,
     refetchIntervalInBackground: false,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const params = new URLSearchParams();
       if (debouncedSearch.trim()) params.set("q", debouncedSearch.trim());
       if (selectedCategoryId) params.set("category_id", selectedCategoryId);
@@ -129,7 +129,10 @@ export const HomePage: React.FC = () => {
           ? `menu:${activeCanteen!.id}:all`
           : `menu:${activeCanteen!.id}:${params.toString()}`;
       return fetchWithOfflineCache(key, async () =>
-        (await api.get(`/menus/canteens/${activeCanteen!.id}/items?${params.toString()}`)).data
+        (await api.get(
+          `/menus/canteens/${activeCanteen!.id}/items?${params.toString()}`,
+          { signal }
+        )).data
       );
     },
   });
@@ -400,9 +403,9 @@ export const HomePage: React.FC = () => {
               >
                 <img
                   src={item.images[0]?.image_url || "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=300"}
-                  alt={item.name}
                   loading="lazy"
                   decoding="async"
+                  alt={item.name}
                   className="h-16 w-16 rounded-xl object-cover shrink-0"
                 />
                 <div className="min-w-0 flex-1">
@@ -512,9 +515,9 @@ export const HomePage: React.FC = () => {
                   <div className="relative h-44 bg-slate-100">
                     <img
                       src={item.images[0]?.image_url || "https://images.unsplash.com/photo-1504674900247-0877df9cc836?w=600"}
-                      alt={item.name}
                       loading="lazy"
                       decoding="async"
+                      alt={item.name}
                       className="h-full w-full object-cover"
                     />
                     <div className="absolute left-3 top-3 flex flex-wrap gap-1.5">
@@ -627,6 +630,8 @@ export const HomePage: React.FC = () => {
             <div className="flex gap-4">
               <img
                 src={activeItem.images[0]?.image_url || "https://images.unsplash.com/photo-1504674900247-0877df9cc836?w=400"}
+                loading="eager"
+                decoding="async"
                 alt={activeItem.name}
                 className="h-24 w-24 rounded-xl object-cover"
               />
