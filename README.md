@@ -18,7 +18,6 @@ Our goal is to make campus cafeteria operations faster, smarter, and more effici
 - Pickup, receipt and owner dashboard workflows
 - Offline-safe cached browsing and synchronization
 - Persistent receipt print queue and local print agents
-=======
 - **Digital Food Ordering** — Browse menus, manage carts, and place orders.
 - **Secure Payments** — Payment processing and server-side verification.
 - **QR-Based Pickup** — Digital tokens and secure QR verification.
@@ -28,7 +27,6 @@ Our goal is to make campus cafeteria operations faster, smarter, and more effici
 - **Owner Dashboard** — Revenue, sales, operational analytics, and reports.
 - **AI-Powered Analytics** — Food demand forecasting and business insights.
 - **Mobile Application** — Convenient access through Android.
->>>>>>> main
 
 ### Technology
 
@@ -42,19 +40,6 @@ Our goal is to make campus cafeteria operations faster, smarter, and more effici
 | Payments | Razorpay |
 | Testing | Vitest, Pytest, k6 |
 
-<<<<<<< integrate-collegebites-upload
-### Development
-
-```powershell
-cd frontend
-npm run dev
-
-cd ../backend
-py -3.13 -m uvicorn app.main:app --reload
-```
-
-See `DEPLOYMENT_AND_ROLLBACK_GUIDE.md` and `PERFORMANCE_TESTING_GUIDE.md` for operations.
-=======
 ## 🏗️ System Architecture
 
 CollegeBites follows a centralized backend architecture connecting web and mobile applications to shared APIs, database services, payment processing, and cafeteria operations.
