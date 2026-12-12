@@ -1,4 +1,6 @@
-import { mobileApi } from "./client";
+import axios from "axios";
+import { getMobileApiError, mobileApi } from "./client";
+import { useMobileStore } from "../store/useMobileStore";
 
 export const ordersApi = {
   getPickupSlots: async (canteenId: string) =>
@@ -51,5 +53,47 @@ export const ordersApi = {
   reorder: async (orderId: string, guestToken?: string) => {
     const suffix = guestToken ? `?guest_token=${encodeURIComponent(guestToken)}` : "";
     return (await mobileApi.post(`/orders/${encodeURIComponent(orderId)}/reorder${suffix}`, {})).data;
+  },
+
+  syncPendingOrderIntents: async (): Promise<{ submitted: number; remaining: number }> => {
+    const store = useMobileStore.getState();
+    if (!store.isOnline) return { submitted: 0, remaining: store.pendingOrderIntents.length };
+
+    let submitted = 0;
+    for (const intent of store.pendingOrderIntents.filter((item) => item.status === "pending")) {
+      store.updateOrderIntent(intent.idempotencyKey, { status: "syncing" });
+      try {
+        await ordersApi.checkout(
+          intent.payload as Parameters<typeof ordersApi.checkout>[0],
+          intent.idempotencyKey
+        );
+        store.removeOrderIntent(intent.idempotencyKey);
+        submitted += 1;
+      } catch (error: unknown) {
+        const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+        if (!axios.isAxiosError(error) || !error.response) {
+          store.updateOrderIntent(intent.idempotencyKey, {
+            status: "pending",
+            lastError: "Waiting for network reconnection.",
+          });
+          break;
+        }
+        if (status === 409) {
+          store.updateOrderIntent(intent.idempotencyKey, {
+            status: "conflict",
+            lastError: "An order with this idempotency key already exists.",
+          });
+        } else {
+          store.updateOrderIntent(intent.idempotencyKey, {
+            status: "pending",
+            lastError: getMobileApiError(error, "Server rejected the order intent."),
+          });
+        }
+      }
+    }
+    return {
+      submitted,
+      remaining: useMobileStore.getState().pendingOrderIntents.length,
+    };
   },
 };

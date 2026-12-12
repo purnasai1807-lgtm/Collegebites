@@ -9,6 +9,7 @@ import type { Canteen, CartSummary, CollegeSettings, Order } from "../../types";
 import { BrandEmptyState, BrandLogo } from "../../components/branding/BrandLogo";
 import { Badge, Button, Card, Input, InputPromptModal, Modal, Select, useToast } from "../../components/ui/Primitives";
 import { openRazorpayModal, getPublicRazorpayKeyId } from "../../utils/razorpay";
+import { saveOfflineOrderIntent } from "../../utils/offlineSync";
 
 export const CheckoutPage: React.FC = () => {
   const navigate = useNavigate();
@@ -97,9 +98,6 @@ export const CheckoutPage: React.FC = () => {
 
   const placeOrder = async () => {
     if (!activeCanteen || !cart || cart.items.length === 0) return;
-    if (!isOnline || (typeof navigator !== "undefined" && navigator.onLine === false)) {
-      return pushToast("You are offline. Online payment & checkout require a live server connection.", "error");
-    }
     if (!acceptedPolicy) {
       return pushToast("Please acknowledge the college cancellation & payment policy", "error");
     }
@@ -107,25 +105,34 @@ export const CheckoutPage: React.FC = () => {
       .map((i) => `${i.id}:${i.quantity}`)
       .join(",")}:${paymentMethod}`;
     const checkoutIdemKey = getOrCreateCheckoutIdemKey(cartSig);
+    const checkoutPayload = {
+      canteen_id: activeCanteen.id,
+      counter_id: selectedCounterId || null,
+      table_id: selectedTableId || null,
+      location_qr_code: scannedLocationQrCode || null,
+      pickup_slot_id: slotId || null,
+      order_type: orderType,
+      order_channel: scannedLocationQrCode ? ("qr" as const) : ("web" as const),
+      payment_method: paymentMethod,
+      idempotency_key: checkoutIdemKey,
+      guest_name: !user ? guestName : null,
+      guest_phone: !user && guestPhone.trim() ? guestPhone.trim() : null,
+      guest_email: !user && guestEmail.trim() ? guestEmail.trim() : null,
+      accepted_policy: acceptedPolicy,
+    };
+    if (!isOnline || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+      saveOfflineOrderIntent(checkoutIdemKey, checkoutPayload);
+      pushToast(
+        "Order intent saved offline. It will synchronize after reconnection; no payment or QR has been confirmed.",
+        "info"
+      );
+      return;
+    }
     setBusy(true);
     try {
       const res = await api.post<Order>(
         "/orders/checkout",
-        {
-          canteen_id: activeCanteen.id,
-          counter_id: selectedCounterId || null,
-          table_id: selectedTableId || null,
-          location_qr_code: scannedLocationQrCode || null,
-          pickup_slot_id: slotId || null,
-          order_type: orderType,
-          order_channel: scannedLocationQrCode ? "qr" : "web",
-          payment_method: paymentMethod,
-          idempotency_key: checkoutIdemKey,
-          guest_name: !user ? guestName : null,
-          guest_phone: !user && guestPhone.trim() ? guestPhone.trim() : null,
-          guest_email: !user && guestEmail.trim() ? guestEmail.trim() : null,
-          accepted_policy: acceptedPolicy,
-        },
+        checkoutPayload,
         { headers: { "X-Idempotency-Key": checkoutIdemKey } }
       );
 
@@ -448,11 +455,11 @@ export const CheckoutPage: React.FC = () => {
               variant="primary"
               size="lg"
               className="w-full"
-              disabled={busy || !isOnline || cart.validation_errors.length > 0}
+              disabled={busy || cart.validation_errors.length > 0}
               onClick={placeOrder}
             >
               {!isOnline
-                ? "Reconnect to Pay & Place Order"
+                ? "Save Order Intent for Reconnection"
                 : busy
                 ? "Processing..."
                 : `Pay ₹${cart.total_amount} with Razorpay`}

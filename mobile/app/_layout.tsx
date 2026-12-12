@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Ionicons } from "@expo/vector-icons";
 import { BrandLogo } from "../src/components/BrandLogo";
 import { useMobileStore } from "../src/store/useMobileStore";
+import { ordersApi } from "../src/api/orders.api";
 
 const qc = new QueryClient({
   defaultOptions: {
@@ -107,6 +108,18 @@ export default function RootLayout() {
   useEffect(() => {
     hydrate();
   }, [hydrate]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const syncPendingIntents = () => {
+      if (useMobileStore.getState().isOnline) {
+        void ordersApi.syncPendingOrderIntents();
+      }
+    };
+    syncPendingIntents();
+    const interval = setInterval(syncPendingIntents, 30_000);
+    return () => clearInterval(interval);
+  }, [hydrated]);
 
   if (!hydrated) {
     return (

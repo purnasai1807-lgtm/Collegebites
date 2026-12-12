@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import { useOfflineStore, type SyncQueueCategory } from "../store/useOfflineStore";
 
 const CACHE_PREFIX = "cb_offline_cache_v1:";
+const ORDER_INTENT_PREFIX = "cb_offline_order_intent:";
 
 const FORBIDDEN_OFFLINE_PATTERNS = [
   /\/payments\b/i,
@@ -125,6 +126,54 @@ export function clearAllOfflineCache(): void {
   useOfflineStore.getState().clearCacheRegistry();
 }
 
+export interface OfflineOrderIntent {
+  idempotencyKey: string;
+  payload: Record<string, any>;
+  createdAt: string;
+  status: "pending" | "submitted" | "conflict";
+  lastError?: string;
+}
+
+export function saveOfflineOrderIntent(
+  idempotencyKey: string,
+  payload: Record<string, any>
+): OfflineOrderIntent {
+  const intent: OfflineOrderIntent = {
+    idempotencyKey,
+    payload,
+    createdAt: new Date().toISOString(),
+    status: "pending",
+  };
+  if (typeof localStorage !== "undefined") {
+    localStorage.setItem(`${ORDER_INTENT_PREFIX}${idempotencyKey}`, JSON.stringify(intent));
+  }
+  return intent;
+}
+
+export function listOfflineOrderIntents(): OfflineOrderIntent[] {
+  if (typeof localStorage === "undefined") return [];
+  const intents: OfflineOrderIntent[] = [];
+  for (let i = 0; i < localStorage.length; i += 1) {
+    const key = localStorage.key(i);
+    if (!key || !key.startsWith(ORDER_INTENT_PREFIX)) continue;
+    try {
+      const parsed = JSON.parse(localStorage.getItem(key) || "");
+      if (parsed && typeof parsed.idempotencyKey === "string" && parsed.payload) {
+        intents.push(parsed as OfflineOrderIntent);
+      }
+    } catch {
+      // Ignore malformed local snapshots; they are never trusted for checkout.
+    }
+  }
+  return intents.sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(-20);
+}
+
+export function removeOfflineOrderIntent(idempotencyKey: string): void {
+  if (typeof localStorage !== "undefined") {
+    localStorage.removeItem(`${ORDER_INTENT_PREFIX}${idempotencyKey}`);
+  }
+}
+
 /**
  * Fetch live data from backend and cache read-only sanitized snapshot.
  * If network is unreachable and a cached snapshot exists, return cached data without crashing.
@@ -216,7 +265,8 @@ export async function flushSyncQueue(queryClient?: QueryClient): Promise<void> {
     if (!store.isOnline || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
 
     const pending = store.pendingQueue.filter((a) => a.status === "pending");
-    if (pending.length === 0) return;
+    const orderIntents = listOfflineOrderIntents().filter((intent) => intent.status === "pending");
+    if (pending.length === 0 && orderIntents.length === 0) return;
 
     store.setFlushing(true);
     let syncedCount = 0;
@@ -277,6 +327,39 @@ export async function flushSyncQueue(queryClient?: QueryClient): Promise<void> {
           } else {
             store.updateActionStatus(action.id, { status: "failed", lastError: detail });
             store.addRecoveryLog("error", "Sync action failed", `${action.label}: ${detail}`);
+          }
+        }
+      }
+
+      for (const intent of orderIntents) {
+        if (typeof navigator !== "undefined" && navigator.onLine === false) break;
+        try {
+          await api.post("/orders/checkout", intent.payload, {
+            headers: { "X-Idempotency-Key": intent.idempotencyKey },
+          });
+          removeOfflineOrderIntent(intent.idempotencyKey);
+          syncedCount += 1;
+          store.addRecoveryLog(
+            "success",
+            "Offline order intent submitted",
+            "Server accepted the intent and generated a pending authoritative order; payment verification is still required."
+          );
+        } catch (err: any) {
+          if (isNetworkOfflineError(err)) {
+            store.setNetworkStatus(false, "offline");
+            store.addRecoveryLog("warn", "Order intent sync paused", "Internet connection interrupted.");
+            break;
+          }
+          const status = axios.isAxiosError(err) ? err.response?.status : undefined;
+          const detail =
+            (axios.isAxiosError(err) && typeof err.response?.data?.detail === "string"
+              ? err.response.data.detail
+              : err?.message) || "Server rejected the order intent";
+          if (status === 409) {
+            removeOfflineOrderIntent(intent.idempotencyKey);
+            store.addRecoveryLog("warn", "Order intent already existed", detail);
+          } else {
+            store.addRecoveryLog("error", "Order intent submission failed", detail);
           }
         }
       }

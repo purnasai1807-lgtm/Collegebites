@@ -144,3 +144,25 @@ class RecoveryLog(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     authorized_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class LocalTransactionJournal(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Append-only campus-edge journal; local authority records are never cloud-confirmed orders."""
+
+    __tablename__ = "local_transaction_journal"
+    __table_args__ = (
+        Index("ix_local_journal_authority_status", "authority_id", "status"),
+        UniqueConstraint("authority_id", "local_reference", name="uq_local_journal_authority_reference"),
+    )
+
+    authority_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    local_reference: Mapped[str] = mapped_column(String(160), nullable=False)
+    cloud_reference: Mapped[Optional[str]] = mapped_column(String(160))
+    record_type: Mapped[str] = mapped_column(String(48), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending")
+    payload_json: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+    payload_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    order_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("orders.id", ondelete="SET NULL"))
+    payment_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("payments.id", ondelete="SET NULL"))
+    synced_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    conflict_reason: Mapped[Optional[str]] = mapped_column(Text)

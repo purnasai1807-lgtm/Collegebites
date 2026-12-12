@@ -34,6 +34,24 @@ self.addEventListener("activate", (event) => {
   self.clients.claim();
 });
 
+// Ask the active app to flush its persistent, idempotent mutation queue after connectivity
+// recovery. The service worker never creates or confirms financial transactions itself.
+self.addEventListener("sync", (event) => {
+  if (event.tag !== "collegebites-offline-sync") return;
+  event.waitUntil(
+    self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) =>
+      Promise.all(
+        clients.map((client) =>
+          client.postMessage({
+            type: "COLLEGEBITES_OFFLINE_SYNC",
+            reason: "background_sync",
+          })
+        )
+      )
+    )
+  );
+});
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   if (request.method !== "GET") return;

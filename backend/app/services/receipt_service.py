@@ -1205,6 +1205,60 @@ def register_printer_device(
     return _serialize_printer_device(db, printer), agent_id, raw_token
 
 
+def reassign_print_job(
+    db: Session,
+    job_id: UUID,
+    printer_device_id: UUID,
+    *,
+    actor_user_id: UUID,
+    actor_label: str,
+) -> PrintJobOut:
+    """Move an incomplete job to an authorized printer without changing order or receipt identity."""
+    job = db.get(ReceiptPrintJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Print job not found")
+    if job.status not in ("pending", "queued", "failed", "paused", "printer_offline", "outcome_unknown"):
+        raise HTTPException(status_code=409, detail="Only incomplete print jobs can be reassigned")
+
+    printer = db.get(PrinterDevice, printer_device_id)
+    if not printer or printer.canteen_id != job.canteen_id:
+        raise HTTPException(status_code=404, detail="Printer not found for this canteen")
+    if printer.department != "kitchen":
+        raise HTTPException(status_code=400, detail="Print job reassignment requires a kitchen printer")
+
+    now = datetime.now(timezone.utc)
+    job.printer_device_id = printer.id
+    job.printer_name = printer.device_name
+    job.paper_width = printer.paper_width
+    job.printer_target = "local_agent_escpos" if printer.connection_type != "network_escpos" else "network_escpos"
+    job.network_host = printer.network_host
+    job.network_port = printer.network_port
+    job.resume_mode = "exact_offset" if printer.supports_resume_offset else "controlled_reprint_continuation"
+    job.status = "pending"
+    job.paused_reason = None
+    job.paused_at = None
+    job.next_retry_at = now
+    job.error_message = None
+    job.claimed_by_agent = None
+    job.started_at = None
+
+    record_audit_log(
+        db,
+        action="printer.job_reassigned",
+        entity_type="receipt_print_job",
+        entity_id=str(job.id),
+        actor_user_id=actor_user_id,
+        details={
+            "printer_device_id": str(printer.id),
+            "printer_name": printer.device_name,
+            "actor_label": actor_label,
+        },
+    )
+    db.commit()
+    db.refresh(job)
+    return serialize_print_job(db, job)
+
+
 def authenticate_print_agent(db: Session, agent_id: Optional[str], agent_token: Optional[str]) -> PrinterDevice:
     if not agent_id or not agent_token:
         raise HTTPException(status_code=401, detail="Print agent credentials required (X-Print-Agent-Id & X-Print-Agent-Token)")
@@ -1578,7 +1632,14 @@ def fail_agent_job(db: Session, printer: PrinterDevice, job_id: UUID, payload: A
     job.last_printed_byte_offset = max(job.last_printed_byte_offset, payload.printed_byte_offset)
     job.error_message = payload.error_message[:255]
 
-    if payload.printer_offline:
+    if payload.outcome_unknown:
+        # The job may have reached the printer before the agent lost confirmation.
+        # Never resend it automatically from this state; require staff verification
+        # or an explicitly authorized controlled reprint.
+        job.status = "outcome_unknown"
+        job.next_retry_at = None
+        printer.status = "error"
+    elif payload.printer_offline:
         # Keep in queue cleanly without wasting retry budget while offline
         job.status = "pending"
         job.next_retry_at = now + timedelta(seconds=payload.retry_delay_seconds)

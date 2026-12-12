@@ -95,6 +95,8 @@ def _schema_needs_sync(insp) -> bool:
         qr_cols = {c["name"] for c in insp.get_columns("order_qr_codes")}
         if any(col not in qr_cols for col in _REQUIRED_QR_COLS):
             return True
+    if not insp.has_table("local_transaction_journal"):
+        return True
     if insp.has_table("operational_incidents"):
         inc_cols = {c["name"] for c in insp.get_columns("operational_incidents")}
         if "acknowledged_at" not in inc_cols or "acknowledged_by_user_id" not in inc_cols:
@@ -182,6 +184,7 @@ def _ensure_indexes(conn: Connection, statements: Iterable[str]) -> None:
 def _apply_idempotent_ddl(target_engine: Engine) -> None:
     from app.models.campus_ops import AutomationEvent
     from app.models.payment import PrinterDevice
+    from app.models.system import LocalTransactionJournal
 
     dialect = target_engine.dialect.name
     uuid_type = "UUID" if dialect == "postgresql" else "CHAR(32)"
@@ -189,6 +192,7 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
 
     PrinterDevice.__table__.create(bind=target_engine, checkfirst=True)
     AutomationEvent.__table__.create(bind=target_engine, checkfirst=True)
+    LocalTransactionJournal.__table__.create(bind=target_engine, checkfirst=True)
 
     with target_engine.begin() as conn:
         if dialect == "postgresql":
