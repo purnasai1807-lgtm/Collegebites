@@ -1,65 +1,39 @@
-# 🍔 CollegeBites
+# CollegeBites
 
-### Smart Campus Cafeteria Management & Food Ordering Platform
+## Smart Campus Cafeteria Management Platform
 
-CollegeBites is a digital cafeteria platform designed to simplify food ordering, payments, kitchen operations, and pickup management through a unified web and Android application.
+CollegeBites is a proprietary React/Vite PWA and Expo Android application backed by FastAPI, PostgreSQL/Neon and Redis.
 
-## ✨ Key Features
+### Features
 
-- **Digital Ordering:** Browse menus, manage carts, and place orders.
-- **Online Payments:** Secure payment processing and verification.
-- **QR-Based Pickup:** Token generation and QR-based order verification.
-- **Kitchen Management:** Real-time order processing and status updates.
-- **Counter Management:** Centralized operations across two counters.
-- **Inventory Management:** Food availability and stock monitoring.
-- **Owner Dashboard:** Revenue, sales, analytics, and reports.
-- **AI Analytics:** Demand forecasting and operational insights.
-- **Mobile Application:** Integrated Android application.
+- Digital menu, cart and checkout
+- Razorpay server-authorized payments
+- Customer and kitchen QR workflows
+- Counter 1 and Counter 2 kitchen operations
+- Pickup, receipt and owner dashboard workflows
+- Offline-safe cached browsing and synchronization
+- Persistent receipt print queue and local print agents
 
-## 🛠️ Technology Stack
+### Technology
 
-| Component | Technologies |
+| Component | Technology |
 |---|---|
-| Frontend | React, TypeScript, Vite, Tailwind CSS |
+| Web | React, TypeScript, Vite, Tailwind |
+| Mobile | Expo, React Native |
 | Backend | Python, FastAPI |
-| Database | PostgreSQL, Neon |
-| Caching | Redis |
-| Mobile | React Native, Expo |
-| Payments | Payment Gateway Integration |
-| Deployment | Vercel |
-| Testing | Pytest, Vitest, Playwright, k6 |
+| Database | PostgreSQL / Neon |
+| Cache | Redis / in-process fallback |
+| Payments | Razorpay |
+| Testing | Vitest, Pytest, k6 |
 
-## 🏗️ Architecture
+### Development
 
-CollegeBites uses a shared backend architecture connecting web and mobile applications to centralized APIs, database services, payment processing, and cafeteria operations.
+```powershell
+cd frontend
+npm run dev
 
-## 🎯 Project Goals
+cd ../backend
+py -3.13 -m uvicorn app.main:app --reload
+```
 
-- Simplify campus cafeteria operations.
-- Reduce ordering and pickup delays.
-- Improve operational efficiency.
-- Maintain secure and consistent transactions.
-- Optimize application performance.
-- Engineer the platform for 1,000+ concurrent users.
-
-*Note: 1,000+ concurrent users is the engineering target, subject to load-testing verification.*
-
-## 👨‍💻 Contributors
-
-| Contributor | Role |
-|---|---|
-| **Purna Sai Avvaru** | Project Developer – Backend Development |
-| **Srikar** | DevOps Engineer |
-| **Chirra Harshini** | Python, SQL, ML & Data Analytics; Testing and System Design |
-
-## 📄 License & Copyright
-
-Copyright © 2026 CollegeBites Project Contributors. All rights reserved.
-
-CollegeBites is proprietary software. Unauthorized copying, modification, redistribution, or commercial use is prohibited.
-
-See [LICENSE](LICENSE) for details.
-
----
-
-**CollegeBites — Smarter Ordering. Faster Service. Better Campus Experience.**
+See `DEPLOYMENT_AND_ROLLBACK_GUIDE.md` and `PERFORMANCE_TESTING_GUIDE.md` for operations.

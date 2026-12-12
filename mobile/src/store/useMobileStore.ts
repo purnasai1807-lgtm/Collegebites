@@ -51,6 +51,14 @@ export interface MobileUser {
   roles: string[];
 }
 
+export interface PendingOrderIntent {
+  idempotencyKey: string;
+  payload: Record<string, any>;
+  createdAt: string;
+  status: "pending" | "syncing" | "submitted" | "conflict";
+  lastError?: string;
+}
+
 function isMobileUser(value: unknown): value is MobileUser {
   if (!value || typeof value !== "object") return false;
   const user = value as Record<string, unknown>;
@@ -86,6 +94,7 @@ interface MobileState {
   cachedOrders: Record<string, any>;
   cachedCanteens: any[];
   cachedMenuByCanteen: Record<string, any[]>;
+  pendingOrderIntents: PendingOrderIntent[];
   isOnline: boolean;
   onboardingSeen: boolean;
   hydrated: boolean;
@@ -98,6 +107,9 @@ interface MobileState {
   saveCachedOrder: (orderNumber: string, orderObj: any) => void;
   saveCachedCanteens: (list: any[]) => void;
   saveCachedMenu: (canteenId: string, items: any[]) => void;
+  enqueueOrderIntent: (payload: Record<string, any>, idempotencyKey: string) => PendingOrderIntent;
+  updateOrderIntent: (idempotencyKey: string, patch: Partial<PendingOrderIntent>) => void;
+  removeOrderIntent: (idempotencyKey: string) => void;
   setOnlineStatus: (online: boolean) => void;
   markOnboardingSeen: () => Promise<void>;
 }
@@ -116,6 +128,7 @@ export const useMobileStore = create<MobileState>((set, get) => ({
   cachedOrders: {},
   cachedCanteens: [],
   cachedMenuByCanteen: {},
+  pendingOrderIntents: [],
   isOnline: true,
   onboardingSeen: false,
   hydrated: false,
@@ -135,6 +148,7 @@ export const useMobileStore = create<MobileState>((set, get) => ({
         onboardingRaw,
         canteensRaw,
         menuKeysRaw,
+        pendingIntentsRaw,
       ] = await Promise.all([
         getSecureSafely("cb_access"),
         getSecureSafely("cb_refresh"),
@@ -145,6 +159,7 @@ export const useMobileStore = create<MobileState>((set, get) => ({
         getSecureSafely("cb_onboarding_seen"),
         getSecureSafely("cb_cached_canteens"),
         getSecureSafely("cb_cached_menu_keys"),
+        getSecureSafely("cb_pending_order_intents"),
       ]);
 
       let finalGuestSess = guestSess;
@@ -159,6 +174,19 @@ export const useMobileStore = create<MobileState>((set, get) => ({
       const parsedCanteens = parseStoredJson(canteensRaw, "cb_cached_canteens");
       const parsedOrders = parseStringArray(parseStoredJson(orderKeysRaw, "cb_order_keys"));
       const parsedMenus = parseStringArray(parseStoredJson(menuKeysRaw, "cb_cached_menu_keys"));
+      const pendingIntentsParsed = parseStoredJson(pendingIntentsRaw, "cb_pending_order_intents");
+      const parsedPendingIntents = Array.isArray(pendingIntentsParsed)
+        ? pendingIntentsParsed
+            .filter((entry: any) => entry && typeof entry.idempotencyKey === "string" && entry.payload)
+            .slice(-20)
+            .map((entry: any) => ({
+              idempotencyKey: entry.idempotencyKey,
+              payload: entry.payload,
+              createdAt: entry.createdAt || new Date().toISOString(),
+              status: entry.status === "syncing" ? "pending" : entry.status,
+              lastError: entry.lastError,
+            }))
+        : [];
       const parsedGuestTokens = parseGuestTokens(parseStoredJson(guestTokRaw, "cb_guest_tokens"));
 
       const validUser = isMobileUser(parsedUser) ? parsedUser : null;
@@ -193,6 +221,7 @@ export const useMobileStore = create<MobileState>((set, get) => ({
         cachedOrders: loadedOrders,
         cachedCanteens: loadedCanteens,
         cachedMenuByCanteen: loadedMenus,
+        pendingOrderIntents: parsedPendingIntents,
         onboardingSeen: onboardingRaw === "true",
         hydrated: true,
       });
@@ -302,6 +331,32 @@ export const useMobileStore = create<MobileState>((set, get) => ({
       setSecure(`cb_cached_menu_${canteenId}`, serialized).catch(() => {});
       setSecure("cb_cached_menu_keys", JSON.stringify(Object.keys(nextMap).slice(-4))).catch(() => {});
     }
+  },
+  enqueueOrderIntent: (payload, idempotencyKey) => {
+    const existing = get().pendingOrderIntents.find((intent) => intent.idempotencyKey === idempotencyKey);
+    if (existing) return existing;
+    const intent: PendingOrderIntent = {
+      idempotencyKey,
+      payload,
+      createdAt: new Date().toISOString(),
+      status: "pending",
+    };
+    const next = [...get().pendingOrderIntents, intent].slice(-20);
+    set({ pendingOrderIntents: next });
+    setSecure("cb_pending_order_intents", JSON.stringify(next)).catch(() => {});
+    return intent;
+  },
+  updateOrderIntent: (idempotencyKey, patch) => {
+    const next = get().pendingOrderIntents.map((intent) =>
+      intent.idempotencyKey === idempotencyKey ? { ...intent, ...patch } : intent
+    );
+    set({ pendingOrderIntents: next });
+    setSecure("cb_pending_order_intents", JSON.stringify(next)).catch(() => {});
+  },
+  removeOrderIntent: (idempotencyKey) => {
+    const next = get().pendingOrderIntents.filter((intent) => intent.idempotencyKey !== idempotencyKey);
+    set({ pendingOrderIntents: next });
+    setSecure("cb_pending_order_intents", JSON.stringify(next)).catch(() => {});
   },
   setOnlineStatus: (isOnline) => set({ isOnline }),
 }));

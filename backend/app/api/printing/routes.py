@@ -34,6 +34,7 @@ from app.schemas.payment import (
     PrintReceiptRequest,
     PrinterDeviceCreateRequest,
     PrinterRegistrationOut,
+    PrinterReassignmentRequest,
 )
 from app.services import receipt_service
 
@@ -153,6 +154,30 @@ def resume_kitchen_print_job(
     return receipt_service.resume_paused_print_job(db, job_id, principal.user.id, principal.user.full_name)
 
 
+@router.post("/kitchen/jobs/{job_id}/reassign", response_model=PrintJobOut)
+def reassign_kitchen_print_job(
+    job_id: UUID,
+    payload: PrinterReassignmentRequest,
+    principal: AuthenticatedPrincipal = Depends(
+        require_roles(ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN, ROLE_CANTEEN_MANAGER)
+    ),
+    db: Session = Depends(get_db),
+):
+    job = db.get(ReceiptPrintJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Print job not found")
+    ord_row = db.get(Order, job.order_id)
+    if ord_row:
+        enforce_canteen_scope(principal, ord_row.canteen_id)
+    return receipt_service.reassign_print_job(
+        db,
+        job_id,
+        payload.printer_device_id,
+        actor_user_id=principal.user.id,
+        actor_label=principal.user.full_name,
+    )
+
+
 @router.post("/kitchen/receipts/{order_id_or_number}/reprint", response_model=PrintJobOut)
 def reprint_kitchen_receipt(
     order_id_or_number: str,
@@ -173,7 +198,10 @@ def reprint_kitchen_receipt(
 @router.get("/kitchen/dashboard", response_model=KitchenPrintDashboardOut)
 def get_kitchen_printer_dashboard(
     canteen_id: Optional[UUID] = Query(default=None),
-    status: Optional[str] = Query(default=None, pattern="^(pending|queued|printing|paused|completed|failed)$"),
+    status: Optional[str] = Query(
+        default=None,
+        pattern="^(pending|queued|printing|paused|completed|failed|printer_offline|out_of_paper|cover_open|outcome_unknown|retry_scheduled|manual_intervention_required)$",
+    ),
     limit: int = Query(default=100, ge=1, le=200),
     principal: AuthenticatedPrincipal = Depends(require_roles(*KOT_PRINT_ROLES)),
     db: Session = Depends(get_db),
@@ -200,7 +228,10 @@ def register_kitchen_printer(
 @router.get("/jobs", response_model=list[PrintJobOut])
 def list_print_jobs(
     job_type: Optional[str] = Query(default=None, pattern="^(customer_receipt|kitchen_receipt|kot)$"),
-    status: Optional[str] = Query(default=None, pattern="^(pending|queued|printing|paused|completed|failed)$"),
+    status: Optional[str] = Query(
+        default=None,
+        pattern="^(pending|queued|printing|paused|completed|failed|printer_offline|out_of_paper|cover_open|outcome_unknown|retry_scheduled|manual_intervention_required)$",
+    ),
     order_id: Optional[UUID] = Query(default=None),
     canteen_id: Optional[UUID] = Query(default=None),
     principal: AuthenticatedPrincipal = Depends(require_roles(*KOT_PRINT_ROLES)),

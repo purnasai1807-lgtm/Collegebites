@@ -1,3 +1,4 @@
+import axios from "axios";
 import React, { useEffect, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -21,7 +22,14 @@ const guestSchema = z
 export default function CheckoutScreen() {
   const router = useRouter();
   const qc = useQueryClient();
-  const { user, selectedCanteenId, scannedQrCode, saveGuestOrderToken } = useMobileStore();
+  const {
+    user,
+    selectedCanteenId,
+    scannedQrCode,
+    saveGuestOrderToken,
+    isOnline,
+    enqueueOrderIntent,
+  } = useMobileStore();
 
   const { data: college } = useQuery<any>({
     queryKey: ["m-college"],
@@ -93,8 +101,29 @@ export default function CheckoutScreen() {
     }
     setBusy(true);
     try {
-      const ord = await ordersApi.checkout(
-        {
+      const checkoutPayload = {
+        canteen_id: activeCanteenId,
+        counter_id: selectedCounterId || null,
+        location_qr_code: scannedQrCode || null,
+        pickup_slot_id: selectedSlotId || null,
+        order_channel: "mobile" as const,
+        payment_method: payMethod,
+        idempotency_key: idemKey,
+        guest_name: !user ? guestName.trim() : null,
+        guest_phone: !user && guestPhone.trim() ? guestPhone.trim() : null,
+        guest_email: !user && guestEmail.trim() ? guestEmail.trim() : null,
+        notes: orderNotes.trim() || null,
+        accepted_policy: true,
+      };
+      const ord = await ordersApi.checkout(checkoutPayload, idemKey);
+      if (ord.guest_access_token) saveGuestOrderToken(ord.order_number, ord.guest_access_token);
+      setIdemKey(`cb-mob-idem-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+      qc.invalidateQueries({ queryKey: ["m-cart", activeCanteenId] });
+      qc.invalidateQueries({ queryKey: ["m-orders"] });
+      router.push(`/order/${ord.order_number}`);
+    } catch (e: unknown) {
+      if (!isOnline || axios.isAxiosError(e) && !e.response) {
+        const checkoutPayload = {
           canteen_id: activeCanteenId,
           counter_id: selectedCounterId || null,
           location_qr_code: scannedQrCode || null,
@@ -107,15 +136,14 @@ export default function CheckoutScreen() {
           guest_email: !user && guestEmail.trim() ? guestEmail.trim() : null,
           notes: orderNotes.trim() || null,
           accepted_policy: true,
-        },
-        idemKey
-      );
-      if (ord.guest_access_token) saveGuestOrderToken(ord.order_number, ord.guest_access_token);
-      setIdemKey(`cb-mob-idem-${Date.now()}-${Math.random().toString(36).slice(2)}`);
-      qc.invalidateQueries({ queryKey: ["m-cart", activeCanteenId] });
-      qc.invalidateQueries({ queryKey: ["m-orders"] });
-      router.push(`/order/${ord.order_number}`);
-    } catch (e: unknown) {
+        };
+        enqueueOrderIntent(checkoutPayload, idemKey);
+        setErrorMsg(
+          "Order intent saved on this device. It will be submitted only after internet recovery; no payment or QR has been confirmed."
+        );
+        setBusy(false);
+        return;
+      }
       setErrorMsg(getMobileApiError(e, "Checkout failed"));
     } finally {
       setBusy(false);

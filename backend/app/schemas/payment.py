@@ -182,6 +182,10 @@ class PrinterRegistrationOut(BaseModel):
     agent_token: str
 
 
+class PrinterReassignmentRequest(BaseModel):
+    printer_device_id: UUID
+
+
 class AgentHeartbeatRequest(BaseModel):
     is_connected: bool = True
     is_online: bool = True
@@ -218,6 +222,7 @@ class AgentJobCompleteRequest(BaseModel):
 class AgentJobFailRequest(BaseModel):
     error_message: str = Field(min_length=2, max_length=255)
     printer_offline: bool = False
+    outcome_unknown: bool = False
     retry_delay_seconds: int = Field(default=15, ge=5, le=3600)
     printed_segment_index: int = Field(default=0, ge=0)
     printed_byte_offset: int = Field(default=0, ge=0)

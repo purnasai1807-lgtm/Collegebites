@@ -8,7 +8,14 @@ initPwaListeners();
 
 if (import.meta.env.PROD && "serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js").catch(() => {
+    navigator.serviceWorker.register("/sw.js").then(async (registration) => {
+      window.addEventListener("online", () => {
+        if (!("SyncManager" in window)) return;
+        void (registration as ServiceWorkerRegistration & {
+          sync: { register(tag: string): Promise<void> };
+        }).sync.register("collegebites-offline-sync").catch(() => {});
+      });
+    }).catch(() => {
       // Service worker registration is non-blocking; online browsing still works normally
     });
   });
