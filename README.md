@@ -2,17 +2,15 @@
 
 ## Smart Campus Cafeteria Management Platform
 
-<<<<<<< integrate-collegebites-upload
 CollegeBites is a proprietary React/Vite PWA and Expo Android application backed by FastAPI, PostgreSQL/Neon and Redis.
-=======
+
+---
 CollegeBites is a smart digital cafeteria platform designed to modernize campus food services through seamless food ordering, secure payments, QR-based pickup, kitchen management, and intelligent analytics.
 
 Our goal is to make campus cafeteria operations faster, smarter, and more efficient through technology.
->>>>>>> main
 
 ### Features
 
-<<<<<<< integrate-collegebites-upload
 - Digital menu, cart and checkout
 - Razorpay server-authorized payments
 - Customer and kitchen QR workflows
