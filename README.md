@@ -126,4 +126,3 @@ Refer to the [LICENSE](LICENSE) file for the applicable licensing terms.
 **Smarter Ordering. Faster Service. Better Campus Experience.**
 
 Developed with dedication by the CollegeBites team.
->>>>>>> main
