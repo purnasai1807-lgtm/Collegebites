@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.integrations.razorpay_client import razorpay_gateway
-from app.models.payment import Receipt, ReceiptPrintJob
+from app.models.payment import PrinterDevice, Receipt, ReceiptPrintJob
 from tests.conftest import login_as
 
 
@@ -178,6 +178,23 @@ def test_auto_kitchen_receipt_queue_identical_payload_idempotency_and_paper_resu
         json={"is_connected": True, "is_online": True, "paper_status": "available"},
     )
     assert hb1.status_code == 200
+
+    printer_row = clean_db_and_seed.scalar(
+        select(PrinterDevice).where(PrinterDevice.agent_id == creds["agent_id"])
+    )
+    assert printer_row is not None
+    pause_printer = client.post(
+        f"/api/v1/printing/kitchen/printers/{printer_row.id}/pause",
+        headers=manager["headers"],
+    )
+    assert pause_printer.status_code == 200
+    assert pause_printer.json()["status"] == "paused"
+    resume_printer = client.post(
+        f"/api/v1/printing/kitchen/printers/{printer_row.id}/resume",
+        headers=manager["headers"],
+    )
+    assert resume_printer.status_code == 200
+    assert resume_printer.json()["status"] == "online"
 
     # Agent claims next kitchen receipt job in FIFO order
     claim1 = client.post("/api/v1/printing/agent/jobs/claim", headers=agent_headers)

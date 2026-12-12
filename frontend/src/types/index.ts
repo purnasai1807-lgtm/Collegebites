@@ -533,6 +533,7 @@ export interface KitchenPrintDashboard {
     paused_count: number;
     completed_count: number;
     failed_count: number;
+    outcome_unknown_count?: number;
     currently_printing_order?: string | null;
     currently_printing_token?: string | null;
     online_printers: number;
