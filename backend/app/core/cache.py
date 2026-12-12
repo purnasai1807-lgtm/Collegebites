@@ -6,6 +6,7 @@ import threading
 import time
 from collections import OrderedDict
 from typing import Any, Callable, Optional, TypeVar
+from concurrent.futures import Future, ThreadPoolExecutor
 from uuid import UUID
 
 import redis
@@ -100,6 +101,12 @@ class CacheManager:
         self._l1 = _BoundedL1Cache(max_entries=settings.CACHE_L1_MAX_ENTRIES)
         self._ver_l1 = _BoundedL1Cache(max_entries=4096)
         self._lock = threading.Lock()
+        self._coalesce_lock = threading.Lock()
+        self._coalesce_futures: dict[str, Future[Any]] = {}
+        self._coalesce_executor = ThreadPoolExecutor(
+            max_workers=max(2, min(16, settings.ANYIO_THREADPOOL_TOKENS // 8)),
+            thread_name_prefix="collegebites-cache",
+        )
         self._redis_circuit_open_until: float = 0.0
         self._stats = {
             "l1_hits": 0,
@@ -251,6 +258,39 @@ class CacheManager:
         hit, val = self.get_json(namespace, key, l1_ttl=l1_ttl)
         if hit:
             return val
+
+        full_key = self._full_key(namespace, key)
+        with self._coalesce_lock:
+            future = self._coalesce_futures.get(full_key)
+            if future is None:
+                future = self._coalesce_executor.submit(
+                    lambda: self._load_and_set(full_key, namespace, key, loader, ttl_seconds, l1_ttl)
+                )
+                self._coalesce_futures[full_key] = future
+
+        try:
+            fresh = future.result(timeout=max(1.0, float(settings.REQUEST_TIMEOUT_SECONDS)))
+        finally:
+            with self._coalesce_lock:
+                if self._coalesce_futures.get(full_key) is future:
+                    self._coalesce_futures.pop(full_key, None)
+        return fresh
+
+    def _load_and_set(
+        self,
+        full_key: str,
+        namespace: str,
+        key: str,
+        loader: Callable[[], Any],
+        ttl_seconds: int,
+        l1_ttl: Optional[float],
+    ) -> Any:
+        # Double-check after joining the single-flight group.
+        hit, val = self.get_json(namespace, key, l1_ttl=l1_ttl)
+        if hit:
+            return val
+        if full_key:
+            logger.debug("Cache loader executing for %s", full_key)
         fresh = loader()
         self.set_json(namespace, key, fresh, ttl_seconds=ttl_seconds, l1_ttl=l1_ttl)
         return fresh
