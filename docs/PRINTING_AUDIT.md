@@ -15,6 +15,8 @@
 - Uncertain outcome state.
 - Authorized kitchen printer reassignment.
 - State-compatible API filters.
+- Printer pause and resume controls.
+- Dashboard visibility for uncertain physical outcomes.
 
 ## Hardware limitation
 

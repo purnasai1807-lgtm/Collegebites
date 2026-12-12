@@ -33,6 +33,8 @@ export const KitchenPrinterDashboardTab: React.FC<Props> = ({ activeCanteenId })
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
   const [previewReceipt, setPreviewReceipt] = useState<ReceiptSnapshot | null>(null);
+  const [reassignJobId, setReassignJobId] = useState<string | null>(null);
+  const [reassignPrinterId, setReassignPrinterId] = useState<string>("");
 
   // Register Printer / Local Agent Modal State
   const [regOpen, setRegOpen] = useState(false);
@@ -81,6 +83,47 @@ export const KitchenPrinterDashboardTab: React.FC<Props> = ({ activeCanteenId })
       pushToast(getApiError(err, "Resume failed"), "error");
     } finally {
       setBusyJobId(null);
+    }
+  };
+
+  const handleReassignJob = async (job: PrintJob) => {
+    if (!reassignPrinterId) {
+      pushToast("Select a target printer first", "error");
+      return;
+    }
+    setBusyJobId(job.id);
+    try {
+      await api.post(`/printing/kitchen/jobs/${job.id}/reassign`, {
+        printer_device_id: reassignPrinterId,
+      });
+      pushToast("Print job reassigned safely", "success");
+      setReassignJobId(null);
+      setReassignPrinterId("");
+      refetch();
+    } catch (err) {
+      pushToast(getApiError(err, "Printer reassignment failed"), "error");
+    } finally {
+      setBusyJobId(null);
+    }
+  };
+
+  const handlePausePrinter = async (printerId: string) => {
+    try {
+      await api.post(`/printing/kitchen/printers/${printerId}/pause`);
+      pushToast("Printer paused", "success");
+      refetch();
+    } catch (err) {
+      pushToast(getApiError(err, "Could not pause printer"), "error");
+    }
+  };
+
+  const handleResumePrinter = async (printerId: string) => {
+    try {
+      await api.post(`/printing/kitchen/printers/${printerId}/resume`);
+      pushToast("Printer resume requested", "success");
+      refetch();
+    } catch (err) {
+      pushToast(getApiError(err, "Could not resume printer"), "error");
     }
   };
 
@@ -146,6 +189,7 @@ export const KitchenPrinterDashboardTab: React.FC<Props> = ({ activeCanteenId })
     if (status === "printing") return "blue";
     if (status === "paused") return "amber";
     if (status === "failed") return "red";
+    if (status === "outcome_unknown") return "amber";
     return "slate";
   };
 
@@ -181,7 +225,7 @@ export const KitchenPrinterDashboardTab: React.FC<Props> = ({ activeCanteenId })
       </Card>
 
       {/* Summary KPI Row */}
-      <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-7">
         <Card className="p-3">
           <div className="text-[11px] font-bold uppercase text-slate-500">Currently Printing</div>
           <div className="mt-1 text-base font-black text-blue-700 truncate">
@@ -210,6 +254,12 @@ export const KitchenPrinterDashboardTab: React.FC<Props> = ({ activeCanteenId })
           <div className="text-[11px] font-bold uppercase text-slate-500">Printers Online</div>
           <div className="mt-1 text-2xl font-black text-slate-900">
             {summary?.online_printers ?? 0}/{summary?.total_printers ?? 0}
+          </div>
+        </Card>
+        <Card className="p-3">
+          <div className="text-[11px] font-bold uppercase text-amber-700">Unknown Outcome</div>
+          <div className="mt-1 text-2xl font-black text-amber-700">
+            {summary?.outcome_unknown_count ?? 0}
           </div>
         </Card>
       </div>
@@ -265,6 +315,19 @@ export const KitchenPrinterDashboardTab: React.FC<Props> = ({ activeCanteenId })
                 {p.last_error && (
                   <div className="text-[11px] text-red-700 bg-red-50 rounded-lg px-2 py-1">{p.last_error}</div>
                 )}
+                {canRegisterPrinter && (
+                  <div className="flex justify-end gap-2">
+                    {p.status === "paused" ? (
+                      <Button size="sm" variant="primary" onClick={() => handleResumePrinter(p.id)}>
+                        <Play className="h-3.5 w-3.5" /> Resume Printer
+                      </Button>
+                    ) : (
+                      <Button size="sm" variant="outline" onClick={() => handlePausePrinter(p.id)}>
+                        <PauseCircle className="h-3.5 w-3.5" /> Pause Printer
+                      </Button>
+                    )}
+                  </div>
+                )}
               </div>
             ))}
           </div>
@@ -276,7 +339,7 @@ export const KitchenPrinterDashboardTab: React.FC<Props> = ({ activeCanteenId })
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-extrabold text-sm text-slate-900">Kitchen Auto-Print Queue ({jobs.length})</h3>
           <div className="flex flex-wrap gap-1.5">
-            {(["all", "pending", "printing", "paused", "completed", "failed"] as const).map((st) => (
+            {(["all", "pending", "printing", "paused", "completed", "failed", "outcome_unknown"] as const).map((st) => (
               <button
                 key={st}
                 type="button"
@@ -368,6 +431,66 @@ export const KitchenPrinterDashboardTab: React.FC<Props> = ({ activeCanteenId })
                             onClick={() => handleRetryJob(j)}
                           >
                             <RotateCcw className="h-3.5 w-3.5" /> Retry
+                          </Button>
+                        )}
+                        {["pending", "queued", "failed", "paused", "outcome_unknown"].includes(j.status) && printers.length > 1 && (
+                          reassignJobId === j.id ? (
+                            <>
+                              <Select
+                                value={reassignPrinterId}
+                                onChange={(e) => setReassignPrinterId(e.target.value)}
+                                className="min-w-[150px]"
+                              >
+                                <option value="">Select printer</option>
+                                {printers
+                                  .filter((p) => p.id !== j.printer_device_id)
+                                  .map((p) => (
+                                    <option key={p.id} value={p.id}>
+                                      {p.device_name}
+                                    </option>
+                                  ))}
+                              </Select>
+                              <Button
+                                size="sm"
+                                variant="primary"
+                                disabled={busyJobId === j.id || !reassignPrinterId}
+                                onClick={() => handleReassignJob(j)}
+                              >
+                                Confirm
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="outline"
+                                onClick={() => {
+                                  setReassignJobId(null);
+                                  setReassignPrinterId("");
+                                }}
+                              >
+                                Cancel
+                              </Button>
+                            </>
+                          ) : (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              disabled={busyJobId === j.id}
+                              onClick={() => {
+                                setReassignJobId(j.id);
+                                setReassignPrinterId("");
+                              }}
+                            >
+                              Reassign
+                            </Button>
+                          )
+                        )}
+                        {j.status === "outcome_unknown" && (
+                          <Button
+                            size="sm"
+                            variant="danger"
+                            disabled={busyJobId === j.id}
+                            onClick={() => handleControlledReprint(j)}
+                          >
+                            <Printer className="h-3.5 w-3.5" /> Verify &amp; Controlled Reprint
                           </Button>
                         )}
                         {j.status === "completed" && (

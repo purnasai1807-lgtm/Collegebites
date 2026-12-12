@@ -235,6 +235,7 @@ class KitchenPrintSummaryOut(BaseModel):
     paused_count: int
     completed_count: int
     failed_count: int
+    outcome_unknown_count: int = 0
     currently_printing_order: Optional[str] = None
     currently_printing_token: Optional[str] = None
     online_printers: int

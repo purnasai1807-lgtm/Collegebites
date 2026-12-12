@@ -21,7 +21,7 @@ from app.core.permissions import (
     scoped_counter_for_principal,
 )
 from app.models.order import Order
-from app.models.payment import ReceiptPrintHistory, ReceiptPrintJob
+from app.models.payment import PrinterDevice, ReceiptPrintHistory, ReceiptPrintJob
 from app.schemas.payment import (
     AgentHeartbeatRequest,
     AgentJobCompleteRequest,
@@ -35,6 +35,7 @@ from app.schemas.payment import (
     PrinterDeviceCreateRequest,
     PrinterRegistrationOut,
     PrinterReassignmentRequest,
+    PrinterDeviceOut,
 )
 from app.services import receipt_service
 
@@ -223,6 +224,46 @@ def register_kitchen_printer(
         db, payload, actor_user_id=principal.user.id
     )
     return {"printer": printer_out, "agent_id": agent_id, "agent_token": raw_token}
+
+
+@router.post("/kitchen/printers/{printer_id}/pause", response_model=PrinterDeviceOut)
+def pause_kitchen_printer(
+    printer_id: UUID,
+    principal: AuthenticatedPrincipal = Depends(
+        require_roles(ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN, ROLE_CANTEEN_MANAGER)
+    ),
+    db: Session = Depends(get_db),
+):
+    printer = db.get(PrinterDevice, printer_id)
+    if not printer:
+        raise HTTPException(status_code=404, detail="Printer not found")
+    enforce_canteen_scope(principal, printer.canteen_id)
+    return receipt_service.set_printer_paused(
+        db,
+        printer_id,
+        paused=True,
+        actor_user_id=principal.user.id,
+    )
+
+
+@router.post("/kitchen/printers/{printer_id}/resume", response_model=PrinterDeviceOut)
+def resume_kitchen_printer(
+    printer_id: UUID,
+    principal: AuthenticatedPrincipal = Depends(
+        require_roles(ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN, ROLE_CANTEEN_MANAGER)
+    ),
+    db: Session = Depends(get_db),
+):
+    printer = db.get(PrinterDevice, printer_id)
+    if not printer:
+        raise HTTPException(status_code=404, detail="Printer not found")
+    enforce_canteen_scope(principal, printer.canteen_id)
+    return receipt_service.set_printer_paused(
+        db,
+        printer_id,
+        paused=False,
+        actor_user_id=principal.user.id,
+    )
 
 
 @router.get("/jobs", response_model=list[PrintJobOut])

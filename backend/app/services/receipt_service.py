@@ -1205,6 +1205,35 @@ def register_printer_device(
     return _serialize_printer_device(db, printer), agent_id, raw_token
 
 
+def set_printer_paused(
+    db: Session,
+    printer_id: UUID,
+    *,
+    paused: bool,
+    actor_user_id: UUID,
+) -> PrinterDeviceOut:
+    printer = db.get(PrinterDevice, printer_id)
+    if not printer:
+        raise HTTPException(status_code=404, detail="Printer not found")
+    if paused:
+        printer.status = "paused"
+        printer.is_online = False
+    else:
+        printer.is_online = printer.is_connected
+        printer.status = "online" if printer.is_connected else "offline"
+    record_audit_log(
+        db,
+        action="printer.paused" if paused else "printer.resumed",
+        entity_type="printer_device",
+        entity_id=str(printer.id),
+        actor_user_id=actor_user_id,
+        details={"device_name": printer.device_name, "paused": paused},
+    )
+    db.commit()
+    db.refresh(printer)
+    return _serialize_printer_device(db, printer)
+
+
 def reassign_print_job(
     db: Session,
     job_id: UUID,
@@ -1898,6 +1927,7 @@ def build_kitchen_print_dashboard(
     paused_cnt = sum(1 for j in all_kitchen_jobs if j.status == "paused")
     completed_cnt = sum(1 for j in all_kitchen_jobs if j.status == "completed")
     failed_cnt = sum(1 for j in all_kitchen_jobs if j.status == "failed")
+    outcome_unknown_cnt = sum(1 for j in all_kitchen_jobs if j.status == "outcome_unknown")
 
     printing_job = next((j for j in all_kitchen_jobs if j.status == "printing"), None)
     cur_order_no = None
@@ -1919,6 +1949,7 @@ def build_kitchen_print_dashboard(
             "paused_count": paused_cnt,
             "completed_count": completed_cnt,
             "failed_count": failed_cnt,
+            "outcome_unknown_count": outcome_unknown_cnt,
             "currently_printing_order": cur_order_no,
             "currently_printing_token": cur_token,
             "online_printers": sum(1 for p in printers if p.is_online),
