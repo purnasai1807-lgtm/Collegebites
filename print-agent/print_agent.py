@@ -38,30 +38,75 @@ log = logging.getLogger("collegebites.print_agent")
 
 DLE_EOT_PRINTER = b"\x10\x04\x01"
 DLE_EOT_OFFLINE = b"\x10\x04\x02"
+DLE_EOT_ERROR = b"\x10\x04\x03"
 DLE_EOT_PAPER = b"\x10\x04\x04"
 
 
-def decode_escpos_status(status_byte: Optional[int], offline_byte: Optional[int], paper_byte: Optional[int]) -> dict[str, Any]:
-    online = True if status_byte is None else not bool(status_byte & 0x08)
-    cover_err = False if offline_byte is None else bool(offline_byte & 0x64)
+def decode_escpos_status(
+    status_byte: Optional[int],
+    offline_byte: Optional[int],
+    paper_byte: Optional[int],
+    error_byte: Optional[int] = None,
+) -> dict[str, Any]:
+    printer_offline = False if status_byte is None else bool(status_byte & 0x08)
+    cover_open = False if offline_byte is None else bool(offline_byte & 0x04)
+    paper_feed_err = False if offline_byte is None else bool(offline_byte & 0x20)
+    offline_err = False if offline_byte is None else bool(offline_byte & 0x40)
+    cutter_err = False if error_byte is None else bool(error_byte & 0x08)
+    unrecoverable_err = False if error_byte is None else bool(error_byte & 0x20)
+    thermal_err = False if error_byte is None else bool(error_byte & 0x40)
     paper_out = False if paper_byte is None else bool(paper_byte & 0x60)
     paper_low = False if paper_byte is None else bool(paper_byte & 0x0C)
 
+    cover_err = bool(cover_open or paper_feed_err or offline_err or cutter_err or unrecoverable_err or thermal_err)
+    online = not (printer_offline or cover_err or paper_out)
+
+    failure_code: Optional[str] = None
+    failure_reason: Optional[str] = None
     if paper_out:
         paper_status = "out_of_paper"
-        online = False
+        failure_code = "out_of_paper"
+        failure_reason = "Paper roll exhausted"
+    elif cover_open:
+        paper_status = "low" if paper_low else ("available" if paper_byte is not None else "unknown")
+        failure_code = "cover_open"
+        failure_reason = "Printer cover open"
+    elif cutter_err or paper_feed_err:
+        paper_status = "low" if paper_low else ("available" if paper_byte is not None else "unknown")
+        failure_code = "paper_jam"
+        failure_reason = "Paper jam or auto-cutter error detected"
+    elif thermal_err or unrecoverable_err:
+        paper_status = "low" if paper_low else ("available" if paper_byte is not None else "unknown")
+        failure_code = "thermal_error"
+        failure_reason = "Thermal head or unrecoverable printer error"
+    elif printer_offline or offline_err:
+        paper_status = "low" if paper_low else ("available" if paper_byte is not None else "unknown")
+        failure_code = "printer_offline"
+        failure_reason = "Printer offline"
     elif paper_low:
         paper_status = "low"
     elif paper_byte is not None:
         paper_status = "available"
     else:
-        paper_status = "available"
+        paper_status = "unknown"
 
+    responded = any(b is not None for b in (status_byte, offline_byte, error_byte, paper_byte))
     return {
         "is_connected": True,
-        "is_online": bool(online and not cover_err and not paper_out),
+        "is_online": bool(online),
         "paper_status": paper_status,
-        "supports_realtime_status": paper_byte is not None,
+        "supports_realtime_status": responded,
+        "failure_code": failure_code,
+        "failure_reason": failure_reason,
+        "hardware_flags": {
+            "printer_offline": printer_offline,
+            "cover_open": cover_open,
+            "paper_jam": bool(cutter_err or paper_feed_err),
+            "cutter_error": cutter_err,
+            "thermal_error": bool(thermal_err or unrecoverable_err),
+            "paper_out": paper_out,
+            "paper_low": paper_low,
+        },
     }
 
 
@@ -73,6 +118,7 @@ class PrinterProbeResult:
     supports_realtime_status: bool
     supports_resume_offset: bool
     last_error: Optional[str] = None
+    hardware_flags: Optional[dict[str, Any]] = None
 
 
 class BaseTransport:
@@ -106,20 +152,26 @@ class NetworkEscPosTransport(BaseTransport):
         except socket.timeout:
             return None
 
+    def _probe_socket(self, sock: socket.socket) -> dict[str, Any]:
+        b1 = self._query_byte(sock, DLE_EOT_PRINTER)
+        b2 = self._query_byte(sock, DLE_EOT_OFFLINE)
+        b3 = self._query_byte(sock, DLE_EOT_ERROR)
+        b4 = self._query_byte(sock, DLE_EOT_PAPER)
+        return decode_escpos_status(b1, b2, b4, error_byte=b3)
+
     def probe(self) -> PrinterProbeResult:
         try:
             with socket.create_connection((self.host, self.port), timeout=1.8) as sock:
                 sock.settimeout(1.0)
-                b1 = self._query_byte(sock, DLE_EOT_PRINTER)
-                b2 = self._query_byte(sock, DLE_EOT_OFFLINE)
-                b4 = self._query_byte(sock, DLE_EOT_PAPER)
-                st = decode_escpos_status(b1, b2, b4)
+                st = self._probe_socket(sock)
                 return PrinterProbeResult(
                     is_connected=st["is_connected"],
                     is_online=st["is_online"],
                     paper_status=st["paper_status"],
                     supports_realtime_status=st["supports_realtime_status"],
                     supports_resume_offset=True,
+                    last_error=st["failure_reason"],
+                    hardware_flags=st["hardware_flags"],
                 )
         except Exception as exc:
             return PrinterProbeResult(
@@ -129,21 +181,27 @@ class NetworkEscPosTransport(BaseTransport):
                 supports_realtime_status=True,
                 supports_resume_offset=True,
                 last_error=f"TCP printer unreachable at {self.host}:{self.port} ({exc})",
+                hardware_flags={"printer_offline": True},
             )
 
     def send_segments(self, segments: list[dict[str, Any]], start_index: int, on_progress: Any) -> dict[str, Any]:
         printed_idx = start_index
         printed_bytes = segments[start_index - 1]["byte_end"] if start_index > 0 else 0
+        saw_rt = False
         try:
             with socket.create_connection((self.host, self.port), timeout=self.timeout) as sock:
-                sock.settimeout(self.timeout)
+                sock.settimeout(min(1.0, self.timeout))
                 for seg in segments[start_index:]:
-                    b4 = self._query_byte(sock, DLE_EOT_PAPER)
-                    if b4 is not None and (b4 & 0x60):
+                    st = self._probe_socket(sock)
+                    if st["supports_realtime_status"]:
+                        saw_rt = True
+                    if st["failure_code"]:
                         return {
                             "status": "paused",
-                            "reason": "out_of_paper",
-                            "paper_status": "out_of_paper",
+                            "reason": st["failure_reason"] or st["failure_code"],
+                            "failure_code": st["failure_code"],
+                            "paper_status": st["paper_status"],
+                            "hardware_flags": st["hardware_flags"],
                             "printed_segment_index": printed_idx,
                             "printed_byte_offset": printed_bytes,
                         }
@@ -152,16 +210,40 @@ class NetworkEscPosTransport(BaseTransport):
                     printed_idx = int(seg["index"]) + 1
                     printed_bytes = int(seg["byte_end"])
                     on_progress(printed_idx, printed_bytes)
+
+                # Post-print hardware verification after final segment
+                post_st = self._probe_socket(sock)
+                if post_st["supports_realtime_status"]:
+                    saw_rt = True
+                if post_st["failure_code"]:
+                    return {
+                        "status": "failed",
+                        "outcome_unknown": post_st["failure_code"] not in ("out_of_paper", "cover_open"),
+                        "interrupted": post_st["failure_code"] in ("out_of_paper", "cover_open", "paper_jam"),
+                        "failure_code": post_st["failure_code"],
+                        "hardware_flags": post_st["hardware_flags"],
+                        "error_message": f"Post-print check failed: {post_st['failure_reason'] or post_st['failure_code']}",
+                        "printer_offline": post_st["failure_code"] == "printer_offline",
+                        "printed_segment_index": max(start_index, printed_idx - 1),
+                        "printed_byte_offset": printed_bytes,
+                    }
             return {
                 "status": "completed",
+                "delivery_stage": "confirmed" if saw_rt else "transmitted",
+                "completion_confirmed": bool(saw_rt),
+                "confirmation_source": "escpos_realtime_status" if saw_rt else "tcp_ack",
                 "printed_segment_index": printed_idx,
                 "printed_byte_offset": printed_bytes,
             }
         except Exception as exc:
+            mid_stream = printed_idx > start_index
             return {
                 "status": "failed",
                 "error_message": f"TCP send interrupted at byte {printed_bytes}: {exc}",
                 "printer_offline": True,
+                "interrupted": mid_stream,
+                "outcome_unknown": mid_stream and not self.supports_resume_offset,
+                "failure_code": "partial_print" if mid_stream else "communication_failure",
                 "printed_segment_index": printed_idx,
                 "printed_byte_offset": printed_bytes,
             }
@@ -180,19 +262,30 @@ class SerialEscPosTransport(BaseTransport):
 
         return serial.Serial(self.port, baudrate=self.baudrate, timeout=0.8, write_timeout=self.timeout)
 
+    def _probe_serial(self, ser: Any) -> dict[str, Any]:
+        def _ask(cmd: bytes) -> Optional[int]:
+            ser.write(cmd)
+            resp = ser.read(1)
+            return resp[0] if resp else None
+
+        b1 = _ask(DLE_EOT_PRINTER)
+        b2 = _ask(DLE_EOT_OFFLINE)
+        b3 = _ask(DLE_EOT_ERROR)
+        b4 = _ask(DLE_EOT_PAPER)
+        return decode_escpos_status(b1, b2, b4, error_byte=b3)
+
     def probe(self) -> PrinterProbeResult:
         try:
             with self._open_serial() as ser:
-                ser.write(DLE_EOT_PAPER)
-                resp = ser.read(1)
-                b4 = resp[0] if resp else None
-                st = decode_escpos_status(None, None, b4)
+                st = self._probe_serial(ser)
                 return PrinterProbeResult(
                     is_connected=True,
                     is_online=st["is_online"],
                     paper_status=st["paper_status"],
-                    supports_realtime_status=b4 is not None,
+                    supports_realtime_status=st["supports_realtime_status"],
                     supports_resume_offset=True,
+                    last_error=st["failure_reason"],
+                    hardware_flags=st["hardware_flags"],
                 )
         except Exception as exc:
             return PrinterProbeResult(
@@ -202,21 +295,26 @@ class SerialEscPosTransport(BaseTransport):
                 supports_realtime_status=True,
                 supports_resume_offset=True,
                 last_error=f"Serial printer error on {self.port}: {exc}",
+                hardware_flags={"printer_offline": True},
             )
 
     def send_segments(self, segments: list[dict[str, Any]], start_index: int, on_progress: Any) -> dict[str, Any]:
         printed_idx = start_index
         printed_bytes = segments[start_index - 1]["byte_end"] if start_index > 0 else 0
+        saw_rt = False
         try:
             with self._open_serial() as ser:
                 for seg in segments[start_index:]:
-                    ser.write(DLE_EOT_PAPER)
-                    resp = ser.read(1)
-                    if resp and (resp[0] & 0x60):
+                    st = self._probe_serial(ser)
+                    if st["supports_realtime_status"]:
+                        saw_rt = True
+                    if st["failure_code"]:
                         return {
                             "status": "paused",
-                            "reason": "out_of_paper",
-                            "paper_status": "out_of_paper",
+                            "reason": st["failure_reason"] or st["failure_code"],
+                            "failure_code": st["failure_code"],
+                            "paper_status": st["paper_status"],
+                            "hardware_flags": st["hardware_flags"],
                             "printed_segment_index": printed_idx,
                             "printed_byte_offset": printed_bytes,
                         }
@@ -226,16 +324,38 @@ class SerialEscPosTransport(BaseTransport):
                     printed_idx = int(seg["index"]) + 1
                     printed_bytes = int(seg["byte_end"])
                     on_progress(printed_idx, printed_bytes)
+
+                post_st = self._probe_serial(ser)
+                if post_st["supports_realtime_status"]:
+                    saw_rt = True
+                if post_st["failure_code"]:
+                    return {
+                        "status": "failed",
+                        "interrupted": post_st["failure_code"] in ("out_of_paper", "cover_open", "paper_jam"),
+                        "outcome_unknown": post_st["failure_code"] not in ("out_of_paper", "cover_open"),
+                        "failure_code": post_st["failure_code"],
+                        "hardware_flags": post_st["hardware_flags"],
+                        "error_message": f"Post-print serial error: {post_st['failure_reason'] or post_st['failure_code']}",
+                        "printer_offline": post_st["failure_code"] == "printer_offline",
+                        "printed_segment_index": max(start_index, printed_idx - 1),
+                        "printed_byte_offset": printed_bytes,
+                    }
             return {
                 "status": "completed",
+                "delivery_stage": "confirmed" if saw_rt else "transmitted",
+                "completion_confirmed": bool(saw_rt),
+                "confirmation_source": "escpos_realtime_status" if saw_rt else "tcp_ack",
                 "printed_segment_index": printed_idx,
                 "printed_byte_offset": printed_bytes,
             }
         except Exception as exc:
+            mid_stream = printed_idx > start_index
             return {
                 "status": "failed",
                 "error_message": f"Serial write interrupted at byte {printed_bytes}: {exc}",
                 "printer_offline": True,
+                "interrupted": mid_stream,
+                "failure_code": "partial_print" if mid_stream else "communication_failure",
                 "printed_segment_index": printed_idx,
                 "printed_byte_offset": printed_bytes,
             }
@@ -319,8 +439,23 @@ class OsSpoolerTransport(BaseTransport):
                     capture_output=True,
                 )
             on_progress(total_segs, total_bytes)
+            # Re-probe immediately after spooler write to catch immediate paper-out / jam errors
+            post_probe = self.probe()
+            if not post_probe.is_online or post_probe.paper_status == "out_of_paper":
+                return {
+                    "status": "failed",
+                    "outcome_unknown": True,
+                    "failure_code": "out_of_paper" if post_probe.paper_status == "out_of_paper" else "outcome_unknown",
+                    "error_message": post_probe.last_error or "Printer reported error immediately after spool handover; verify physical receipt.",
+                    "printer_offline": not post_probe.is_connected,
+                    "printed_segment_index": total_segs,
+                    "printed_byte_offset": total_bytes,
+                }
             return {
                 "status": "completed",
+                "delivery_stage": "transmitted",
+                "completion_confirmed": False,
+                "confirmation_source": "spooler_handover",
                 "printed_segment_index": total_segs,
                 "printed_byte_offset": total_bytes,
             }
@@ -350,11 +485,12 @@ def build_transport() -> BaseTransport:
 
 
 class SpoolStateStore:
-    """Durable local recovery ledger so acknowledgements & checkpoints survive internet outages."""
+    """Durable local recovery ledger so acknowledgements & in-flight job checkpoints survive restarts and outages."""
 
     def __init__(self, path: Path):
         self.path = path
         self.pending_acks: list[dict[str, Any]] = []
+        self.in_flight_job: Optional[dict[str, Any]] = None
         self._load()
 
     def _load(self) -> None:
@@ -364,11 +500,62 @@ class SpoolStateStore:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 self.pending_acks = list(data.get("pending_acks", []))
+                raw_inflight = data.get("in_flight_job")
+                self.in_flight_job = raw_inflight if isinstance(raw_inflight, dict) else None
         except Exception:
             self.pending_acks = []
+            self.in_flight_job = None
 
     def _save(self) -> None:
-        self.path.write_text(json.dumps({"pending_acks": self.pending_acks}, indent=2), encoding="utf-8")
+        self.path.write_text(
+            json.dumps(
+                {
+                    "pending_acks": self.pending_acks,
+                    "in_flight_job": self.in_flight_job,
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+
+    def mark_in_flight(self, job_id: str, order_number: str, seg_idx: int, byte_off: int, supports_resume: bool) -> None:
+        self.in_flight_job = {
+            "job_id": job_id,
+            "order_number": order_number,
+            "printed_segment_index": seg_idx,
+            "printed_byte_offset": byte_off,
+            "supports_resume_offset": supports_resume,
+        }
+        self._save()
+
+    def clear_in_flight(self) -> None:
+        if self.in_flight_job is not None:
+            self.in_flight_job = None
+            self._save()
+
+    def recover_unacknowledged_crash(self) -> None:
+        """If the agent crashed mid-print before sending final ack, queue an uncertain/interrupted report."""
+        if not self.in_flight_job:
+            return
+        job_id = self.in_flight_job["job_id"]
+        seg_idx = int(self.in_flight_job.get("printed_segment_index", 0))
+        byte_off = int(self.in_flight_job.get("printed_byte_offset", 0))
+        supports_resume = bool(self.in_flight_job.get("supports_resume_offset", False))
+        uncertain = byte_off > 0 and not supports_resume
+        self.enqueue_ack(
+            f"/printing/agent/jobs/{job_id}/fail",
+            {
+                "error_message": "Print agent restarted while job was in-flight; physical outcome requires recovery",
+                "printer_offline": False,
+                "interrupted": not uncertain,
+                "outcome_unknown": uncertain,
+                "failure_code": "outcome_unknown" if uncertain else "restart_interrupted",
+                "retry_delay_seconds": 10,
+                "printed_segment_index": seg_idx,
+                "printed_byte_offset": byte_off,
+            },
+        )
+        self.clear_in_flight()
 
     def enqueue_ack(self, method_path: str, payload: dict[str, Any]) -> None:
         self.pending_acks.append({"path": method_path, "payload": payload})
@@ -400,6 +587,7 @@ def run_agent_loop() -> None:
         "Content-Type": "application/json",
     }
     transport = build_transport()
+    state.recover_unacknowledged_crash()
     log.info("Starting CollegeBites Print Agent (%s) against %s", agent_id, api_base)
 
     backoff = poll_interval
@@ -410,7 +598,7 @@ def run_agent_loop() -> None:
                 if state.pending_acks:
                     state.flush(client, headers)
 
-                # 2. Probe physical kitchen printer & paper status
+                # 2. Probe physical thermal printer & paper/cover/jam status
                 probe = transport.probe()
                 hb_res = client.post(
                     "/printing/agent/heartbeat",
@@ -421,6 +609,7 @@ def run_agent_loop() -> None:
                         "paper_status": probe.paper_status,
                         "supports_realtime_status": probe.supports_realtime_status,
                         "supports_resume_offset": probe.supports_resume_offset,
+                        "hardware_flags": probe.hardware_flags,
                         "last_error": probe.last_error,
                     },
                 )
@@ -442,16 +631,20 @@ def run_agent_loop() -> None:
                     job_id = data["job"]["id"]
                     order_no = data["order_number"]
                     start_idx = int(data.get("resume_from_segment_index", 0))
+                    start_byte = int(data.get("resume_from_byte_offset", 0))
                     segments = data["segments"]
+                    state.mark_in_flight(job_id, order_no, start_idx, start_byte, transport.supports_resume_offset)
                     log.info(
-                        "Printing kitchen preparation receipt %s (job=%s, start_segment=%d/%d)",
+                        "Printing receipt %s (job=%s, type=%s, start_segment=%d/%d)",
                         order_no,
                         job_id,
+                        data["job"].get("job_type", "kitchen_receipt"),
                         start_idx,
                         len(segments),
                     )
 
                     def _on_progress(seg_idx: int, byte_off: int) -> None:
+                        state.mark_in_flight(job_id, order_no, seg_idx, byte_off, transport.supports_resume_offset)
                         try:
                             client.post(
                                 f"/printing/agent/jobs/{job_id}/progress",
@@ -471,17 +664,28 @@ def run_agent_loop() -> None:
                         ack_body = {
                             "printed_segment_index": result["printed_segment_index"],
                             "printed_byte_offset": result["printed_byte_offset"],
+                            "delivery_stage": result.get("delivery_stage", "confirmed"),
+                            "completion_confirmed": bool(result.get("completion_confirmed", True)),
+                            "confirmation_source": result.get("confirmation_source", "escpos_realtime_status"),
                         }
                         try:
                             client.post(ack_path, headers=headers, json=ack_body).raise_for_status()
                         except Exception:
                             state.enqueue_ack(ack_path, ack_body)
-                        log.info("Completed receipt %s cleanly.", order_no)
+                        state.clear_in_flight()
+                        log.info(
+                            "Completed receipt %s cleanly (stage=%s, confirmed=%s).",
+                            order_no,
+                            ack_body["delivery_stage"],
+                            ack_body["completion_confirmed"],
+                        )
                     elif result["status"] == "paused":
                         pause_path = f"/printing/agent/jobs/{job_id}/pause"
                         pause_body = {
                             "reason": result.get("reason", "out_of_paper"),
                             "paper_status": result.get("paper_status", "out_of_paper"),
+                            "failure_code": result.get("failure_code", "out_of_paper"),
+                            "hardware_flags": result.get("hardware_flags"),
                             "printed_segment_index": result["printed_segment_index"],
                             "printed_byte_offset": result["printed_byte_offset"],
                             "supports_resume_offset": transport.supports_resume_offset,
@@ -492,8 +696,10 @@ def run_agent_loop() -> None:
                             client.post(pause_path, headers=headers, json=pause_body).raise_for_status()
                         except Exception:
                             state.enqueue_ack(pause_path, pause_body)
+                        state.clear_in_flight()
                         log.warning(
-                            "Paper roll empty on receipt %s; paused safely at segment %d (byte %d). Waiting for new paper roll...",
+                            "Printer paused (%s) on receipt %s at segment %d (byte %d). Waiting for recovery...",
+                            pause_body["reason"],
                             order_no,
                             result["printed_segment_index"],
                             result["printed_byte_offset"],
@@ -504,6 +710,10 @@ def run_agent_loop() -> None:
                         fail_body = {
                             "error_message": result.get("error_message", "Printer transmission failed"),
                             "printer_offline": bool(result.get("printer_offline", True)),
+                            "interrupted": bool(result.get("interrupted", False)),
+                            "outcome_unknown": bool(result.get("outcome_unknown", False)),
+                            "failure_code": result.get("failure_code"),
+                            "hardware_flags": result.get("hardware_flags"),
                             "retry_delay_seconds": 10,
                             "printed_segment_index": result.get("printed_segment_index", start_idx),
                             "printed_byte_offset": result.get("printed_byte_offset", 0),
@@ -512,7 +722,8 @@ def run_agent_loop() -> None:
                             client.post(fail_path, headers=headers, json=fail_body).raise_for_status()
                         except Exception:
                             state.enqueue_ack(fail_path, fail_body)
-                        log.error("Print interrupted for %s; queued for safe retry.", order_no)
+                        state.clear_in_flight()
+                        log.error("Print interrupted/failed for %s (%s); persisted safely.", order_no, fail_body.get("failure_code"))
                         break
 
                 time.sleep(poll_interval)

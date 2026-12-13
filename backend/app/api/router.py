@@ -42,6 +42,7 @@ from app.api.reports.routes import router as reports_router
 from app.api.security.routes import router as security_router
 from app.api.staff.routes import router as staff_router
 from app.api.support.routes import router as support_router
+from app.api.sync.routes import router as sync_router
 from app.api.tokens.routes import router as tokens_router
 from app.api.traceability.routes import router as traceability_router
 from app.api.ws.routes import router as ws_router
@@ -84,6 +85,7 @@ api_router.include_router(forecasting_router)
 api_router.include_router(ai_assistant_router)
 api_router.include_router(campus_intelligence_router)
 api_router.include_router(command_center_router)
+api_router.include_router(sync_router)
 
 
 @api_router.get("/board", response_model=PublicPickupBoardResponse, tags=["Pickup & Token Board"])

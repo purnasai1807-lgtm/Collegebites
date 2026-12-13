@@ -7,7 +7,7 @@ import { api, getApiError } from "../../api/client";
 import { useRealtimeSync } from "../../hooks/useRealtimeSync";
 import { useAppStore } from "../../store/useAppStore";
 import { useOfflineStore } from "../../store/useOfflineStore";
-import { fetchWithOfflineCache } from "../../utils/offlineSync";
+import { executeOrQueueSafeMutation, fetchWithOfflineCache } from "../../utils/offlineSync";
 import type { Canteen, FoodItem, Order } from "../../types";
 import { playOrderAlertChime, showBrowserNotification } from "../../utils/notifications";
 import { BrandLogo } from "../../components/branding/BrandLogo";
@@ -37,7 +37,7 @@ export const KitchenDisplayPage: React.FC = () => {
   const { data: canteens = [] } = useQuery<Canteen[]>({
     queryKey: ["canteens"],
     staleTime: 60_000,
-    queryFn: async () => (await api.get("/canteens")).data,
+    queryFn: () => fetchWithOfflineCache("canteens", async () => (await api.get("/canteens")).data),
   });
 
   const [canteenId, setCanteenId] = useState<string>(isCollegeWide ? "" : user?.assigned_canteen_id || selectedCanteenId || "");
@@ -181,9 +181,11 @@ export const KitchenDisplayPage: React.FC = () => {
   const { data: groupedBoardItems = [], isLoading: groupedBoardLoading, refetch: refetchGroupedBoard } = useQuery<any[]>({
     queryKey: ["kitchen-grouped-board", activeCanteenId, includeStale],
     enabled: Boolean(activeCanteenId && kdsView === "grouped"),
-    queryFn: async () =>
-      (await api.get(`/kitchen/canteens/${activeCanteenId}/grouped-items${includeStale ? "?include_stale=true" : ""}`)).data,
-    refetchInterval: kdsSyncStatus === "live" ? 20000 : 8000,
+    queryFn: () =>
+      fetchWithOfflineCache(`kds-grouped:${activeCanteenId}:${includeStale ? "stale" : "live"}`, async () =>
+        (await api.get(`/kitchen/canteens/${activeCanteenId}/grouped-items${includeStale ? "?include_stale=true" : ""}`)).data
+      ),
+    refetchInterval: !isOnline ? false : kdsSyncStatus === "live" ? 20000 : 8000,
     refetchIntervalInBackground: false,
   });
 
@@ -234,8 +236,24 @@ export const KitchenDisplayPage: React.FC = () => {
     if (!trimmed || qrScanBusy) return;
     setQrScanBusy(true);
     try {
-      const res = await api.post("/kitchen/qr/scan-ready", { qr_payload: trimmed });
-      const data = res.data;
+      const outcome = await executeOrQueueSafeMutation({
+        method: "POST",
+        url: "/kitchen/qr/scan-ready",
+        data: { qr_payload: trimmed },
+        category: "kitchen_status",
+        label: "Mark Order READY via Kitchen QR",
+        invalidateKeys: [["kitchen-orders"], ["operational-token-board"]],
+      });
+      if (outcome.queued) {
+        setLastQrResult({
+          valid: true,
+          result_code: "QUEUED_OFFLINE",
+          message: "Offline mode: Kitchen QR READY scan queued safely and will sync automatically when network returns.",
+        });
+        pushToast("Kitchen QR READY scan queued for automatic sync on reconnect", "info");
+        return;
+      }
+      const data = outcome.data;
       setLastQrResult({ valid: Boolean(data.valid), result_code: data.result_code, message: data.message });
       if (data.valid) {
         if (soundEnabled) playOrderAlertChime(false);
@@ -340,13 +358,25 @@ export const KitchenDisplayPage: React.FC = () => {
     e.preventDefault();
     if (!delayModalOrder) return;
     try {
-      await api.post(`/kitchen/orders/${delayModalOrder.id}/report-delay`, {
-        additional_minutes: delayMins,
-        reason: delayReason,
+      const outcome = await executeOrQueueSafeMutation({
+        method: "POST",
+        url: `/kitchen/orders/${delayModalOrder.id}/report-delay`,
+        data: {
+          additional_minutes: delayMins,
+          reason: delayReason,
+        },
+        category: "kitchen_status",
+        label: `Report +${delayMins}m delay for ${delayModalOrder.pickup_token_code || delayModalOrder.order_number}`,
+        invalidateKeys: [["kitchen-orders"]],
       });
-      pushToast("Delay reported and customer notified", "info");
+      pushToast(
+        outcome.queued
+          ? "Offline: Delay update queued safely for automatic sync"
+          : "Delay reported and customer notified",
+        "info"
+      );
       setDelayModalOrder(null);
-      refetch();
+      if (!outcome.queued) refetch();
     } catch (err) {
       pushToast(getApiError(err), "error");
     }
@@ -408,8 +438,19 @@ export const KitchenDisplayPage: React.FC = () => {
   const cycleItemPrepStatus = async (itemId: string, current?: string) => {
     const next = current === "PENDING" || !current ? "PREPARING" : current === "PREPARING" ? "READY" : "PENDING";
     try {
-      await api.post(`/kitchen/order-items/${itemId}/prep-status`, { prep_status: next });
-      refetch();
+      const outcome = await executeOrQueueSafeMutation({
+        method: "POST",
+        url: `/kitchen/order-items/${itemId}/prep-status`,
+        data: { prep_status: next },
+        category: "kitchen_status",
+        label: `Set item prep status → ${next}`,
+        invalidateKeys: [["kitchen-orders"]],
+      });
+      if (outcome.queued) {
+        pushToast(`Offline: Item status (${next}) queued for automatic sync`, "info");
+      } else {
+        refetch();
+      }
     } catch (err) {
       pushToast(getApiError(err), "error");
     }
@@ -728,12 +769,25 @@ export const KitchenDisplayPage: React.FC = () => {
                           <div>
                             <button
                               type="button"
-                              onClick={() =>
-                                api
-                                  .post(`/kitchen/orders/${o.id}/priority`, { is_priority: !o.is_priority })
-                                  .then(() => refetch())
-                                  .catch((err) => pushToast(getApiError(err), "error"))
-                              }
+                              onClick={async () => {
+                                try {
+                                  const outcome = await executeOrQueueSafeMutation({
+                                    method: "POST",
+                                    url: `/kitchen/orders/${o.id}/priority`,
+                                    data: { is_priority: !o.is_priority },
+                                    category: "kitchen_status",
+                                    label: `${!o.is_priority ? "Prioritize" : "Unprioritize"} ${o.pickup_token_code || o.order_number}`,
+                                    invalidateKeys: [["kitchen-orders"]],
+                                  });
+                                  if (outcome.queued) {
+                                    pushToast("Offline: Priority update queued for sync", "info");
+                                  } else {
+                                    refetch();
+                                  }
+                                } catch (err) {
+                                  pushToast(getApiError(err), "error");
+                                }
+                              }}
                               className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-bold ${
                                 o.is_priority ? "bg-red-100 text-red-700" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                               }`}

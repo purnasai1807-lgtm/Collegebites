@@ -122,6 +122,7 @@ class Settings(BaseSettings):
     NETWORK_PRINTER_ENABLED: bool = False
     DEFAULT_PRINTER_IP: str = "192.168.1.200"
     DEFAULT_PRINTER_PORT: int = 9100
+    PRINT_WORKER_INTERVAL_SECONDS: int = 15
 
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:8081"
     RATE_LIMIT_DEFAULT: str = "600/minute"

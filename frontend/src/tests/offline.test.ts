@@ -2,14 +2,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../api/client";
 import { useAppStore } from "../store/useAppStore";
 import { useOfflineStore } from "../store/useOfflineStore";
+import { classifyConnectivityState, isPrivateLanHost } from "../utils/connectivity";
 import {
   assertQueueableMutation,
   computeReconnectDelayMs,
   executeOrQueueSafeMutation,
   fetchWithOfflineCache,
   flushSyncQueue,
+  listOfflineOrderIntents,
   readOfflineCache,
   saveOfflineCache,
+  saveOfflineOrderIntent,
   stripSensitivePaymentFields,
 } from "../utils/offlineSync";
 
@@ -181,5 +184,71 @@ describe("Phase 1: Offline Mode, Sync Queue & Payment Guardrails", () => {
     expect(d0).toBe(1000);
     expect(d2).toBe(4000);
     expect(d6).toBe(15000);
+  });
+
+  it("accurately distinguishes ONLINE, LOCAL_NETWORK_ONLY, and COMPLETELY_OFFLINE states", () => {
+    expect(
+      classifyConnectivityState({ navigatorOnline: true, cloudReachable: true, localLanReachable: true })
+    ).toBe("ONLINE");
+    expect(
+      classifyConnectivityState({ navigatorOnline: false, cloudReachable: false, localLanReachable: true })
+    ).toBe("LOCAL_NETWORK_ONLY");
+    expect(
+      classifyConnectivityState({ navigatorOnline: true, cloudReachable: false, localLanReachable: true })
+    ).toBe("LOCAL_NETWORK_ONLY");
+    expect(
+      classifyConnectivityState({ navigatorOnline: false, cloudReachable: false, localLanReachable: false })
+    ).toBe("COMPLETELY_OFFLINE");
+
+    expect(isPrivateLanHost("192.168.1.50")).toBe(true);
+    expect(isPrivateLanHost("10.0.0.12")).toBe(true);
+    expect(isPrivateLanHost("localhost")).toBe(true);
+    expect(isPrivateLanHost("collegebites.vercel.app")).toBe(false);
+  });
+
+  it("allows safe staff sync in LOCAL_NETWORK_ONLY while holding online checkout intents until ONLINE", async () => {
+    // Queue 1 staff mutation and 1 offline order intent while completely offline
+    Object.defineProperty(navigator, "onLine", { value: false, configurable: true });
+    useOfflineStore.getState().setConnectivityState({
+      mode: "COMPLETELY_OFFLINE",
+      internetAvailable: false,
+      localLanAvailable: false,
+    });
+
+    await executeOrQueueSafeMutation({
+      method: "POST",
+      url: "/kitchen/orders/ord-lan-1/accept",
+      category: "kitchen_status",
+      label: "Accept LAN Order",
+    });
+    saveOfflineOrderIntent("idem-lan-intent-1", { canteen_id: "c1", payment_method: "razorpay" });
+
+    // Transition to LOCAL_NETWORK_ONLY: staff mutation flushes to campus server, order intent waits for internet!
+    useOfflineStore.getState().setConnectivityState({
+      mode: "LOCAL_NETWORK_ONLY",
+      internetAvailable: false,
+      localLanAvailable: true,
+    });
+
+    const reqSpy = vi.spyOn(api, "request").mockResolvedValue({ data: { status: "ACCEPTED" } } as any);
+    const postSpy = vi.spyOn(api, "post").mockResolvedValue({ data: { id: "ord-new" } } as any);
+
+    await flushSyncQueue();
+    expect(reqSpy).toHaveBeenCalledTimes(1);
+    expect(postSpy).toHaveBeenCalledTimes(0);
+    expect(useOfflineStore.getState().pendingQueue[0].status).toBe("synced");
+    expect(listOfflineOrderIntents()).toHaveLength(1);
+
+    // Transition to full ONLINE: pending order intent now submits idempotently
+    Object.defineProperty(navigator, "onLine", { value: true, configurable: true });
+    useOfflineStore.getState().setConnectivityState({
+      mode: "ONLINE",
+      internetAvailable: true,
+      localLanAvailable: true,
+    });
+
+    await flushSyncQueue();
+    expect(postSpy).toHaveBeenCalledTimes(1);
+    expect(listOfflineOrderIntents()).toHaveLength(0);
   });
 });

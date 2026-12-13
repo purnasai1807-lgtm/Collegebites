@@ -11,7 +11,8 @@ import { BrandLogo } from "../src/components/BrandLogo";
 export default function OrdersScreen() {
   const router = useRouter();
   const qc = useQueryClient();
-  const { user, guestOrderTokens, saveGuestOrderToken, setCanteen } = useMobileStore();
+  const { user, guestOrderTokens, cachedOrders, saveCachedOrder, saveGuestOrderToken, setCanteen, isOnline } =
+    useMobileStore();
   const [lookupNo, setLookupNo] = useState("");
   const [lookupTok, setLookupTok] = useState("");
   const [recoverPhone, setRecoverPhone] = useState("");
@@ -69,7 +70,7 @@ export default function OrdersScreen() {
   };
 
   const {
-    data: orders = [],
+    data: liveOrders = [],
     isLoading,
     isError,
     error,
@@ -77,9 +78,17 @@ export default function OrdersScreen() {
   } = useQuery<any[]>({
     queryKey: ["m-orders"],
     enabled: Boolean(user),
-    queryFn: ordersApi.listMyOrders,
-    refetchInterval: 8000,
+    queryFn: async () => {
+      const rows = await ordersApi.listMyOrders();
+      for (const ord of (rows || []).slice(0, 10)) {
+        if (ord?.order_number) saveCachedOrder(ord.order_number, ord);
+      }
+      return rows;
+    },
+    refetchInterval: isOnline ? 8000 : false,
   });
+
+  const orders = liveOrders.length > 0 ? liveOrders : Object.values(cachedOrders);
 
   const guestNums = Object.keys(guestOrderTokens);
 

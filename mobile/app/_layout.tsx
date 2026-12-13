@@ -1,11 +1,14 @@
-import React, { useEffect, useState } from "react";
-import { Pressable, StyleSheet, Text, View, ActivityIndicator } from "react-native";
+import React, { useCallback, useEffect, useState } from "react";
+import { AppState, Pressable, StyleSheet, Text, View, ActivityIndicator } from "react-native";
 import { Tabs } from "expo-router";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Ionicons } from "@expo/vector-icons";
+import { API_BASE_URL, mobileApi } from "../src/api/client";
 import { BrandLogo } from "../src/components/BrandLogo";
+import { ConnectivityBanner } from "../src/components/ConnectivityBanner";
 import { useMobileStore } from "../src/store/useMobileStore";
 import { ordersApi } from "../src/api/orders.api";
+import { probeMobileConnectivity } from "../src/utils/connectivity";
 
 const qc = new QueryClient({
   defaultOptions: {
@@ -109,17 +112,46 @@ export default function RootLayout() {
     hydrate();
   }, [hydrate]);
 
+  const runConnectivityCheckAndSync = useCallback(async () => {
+    const res = await probeMobileConnectivity({
+      primaryApiUrl: API_BASE_URL,
+      localLanApiUrl: process.env.EXPO_PUBLIC_LOCAL_API_URL,
+      cloudHealthUrl: process.env.EXPO_PUBLIC_CLOUD_HEALTH_URL,
+    });
+    if (res.activeApiUrl) {
+      mobileApi.defaults.baseURL = res.activeApiUrl;
+    }
+    const store = useMobileStore.getState();
+    store.setConnectivityMode(res.mode);
+    if (res.mode === "ONLINE") {
+      const syncRes = await ordersApi.syncPendingOrderIntents();
+      if (syncRes.submitted > 0) {
+        store.markSyncedNow();
+        qc.invalidateQueries({ queryKey: ["m-orders"] });
+        qc.invalidateQueries({ queryKey: ["m-cart"] });
+      }
+    }
+  }, []);
+
   useEffect(() => {
     if (!hydrated) return;
-    const syncPendingIntents = () => {
-      if (useMobileStore.getState().isOnline) {
-        void ordersApi.syncPendingOrderIntents();
+    void runConnectivityCheckAndSync();
+    const appStateSub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") {
+        void runConnectivityCheckAndSync();
       }
+    });
+    const interval = setInterval(() => {
+      const st = useMobileStore.getState();
+      if (st.connectivityMode !== "ONLINE" || st.pendingOrderIntents.some((i) => i.status === "pending")) {
+        void runConnectivityCheckAndSync();
+      }
+    }, 15_000);
+    return () => {
+      appStateSub.remove();
+      clearInterval(interval);
     };
-    syncPendingIntents();
-    const interval = setInterval(syncPendingIntents, 30_000);
-    return () => clearInterval(interval);
-  }, [hydrated]);
+  }, [hydrated, runConnectivityCheckAndSync]);
 
   if (!hydrated) {
     return (
@@ -138,7 +170,9 @@ export default function RootLayout() {
 
   return (
     <QueryClientProvider client={qc}>
-      <Tabs
+      <View style={{ flex: 1 }}>
+        <ConnectivityBanner onCheckNow={() => void runConnectivityCheckAndSync()} />
+        <Tabs
         screenOptions={{
           headerStyle: { backgroundColor: "#380106" },
           headerTintColor: "#ffffff",
@@ -186,8 +220,9 @@ export default function RootLayout() {
         <Tabs.Screen name="board" options={{ href: null, title: "Live Token Board" }} />
         <Tabs.Screen name="support" options={{ href: null, title: "Customer Support" }} />
         <Tabs.Screen name="order/[orderNumber]" options={{ href: null, title: "Order Token & Receipt" }} />
-        <Tabs.Screen name="scan/[code]" options={{ href: null, title: "Location QR" }} />
-      </Tabs>
+          <Tabs.Screen name="scan/[code]" options={{ href: null, title: "Location QR" }} />
+        </Tabs>
+      </View>
     </QueryClientProvider>
   );
 }

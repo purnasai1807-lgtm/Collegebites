@@ -1,7 +1,9 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 
-export type NetworkState = "online" | "offline" | "reconnecting";
+export type NetworkState = "online" | "local_network_only" | "offline" | "reconnecting";
+
+export type ConnectivityMode = "ONLINE" | "LOCAL_NETWORK_ONLY" | "COMPLETELY_OFFLINE";
 
 export type SyncQueueCategory = "kitchen_status" | "queue_control" | "staff_action" | "cart" | "other";
 
@@ -39,6 +41,10 @@ export interface CacheMetaEntry {
 interface OfflineStoreState {
   isOnline: boolean;
   networkState: NetworkState;
+  connectivityMode: ConnectivityMode;
+  internetAvailable: boolean;
+  localLanAvailable: boolean;
+  activeBackendUrl: string | null;
   lastOnlineAt: string | null;
   lastSyncAt: string | null;
   isFlushingQueue: boolean;
@@ -47,6 +53,12 @@ interface OfflineStoreState {
   cachedKeys: Record<string, string>;
 
   setNetworkStatus: (isOnline: boolean, networkState?: NetworkState) => void;
+  setConnectivityState: (patch: {
+    mode: ConnectivityMode;
+    internetAvailable: boolean;
+    localLanAvailable: boolean;
+    activeBackendUrl?: string | null;
+  }) => void;
   setFlushing: (busy: boolean) => void;
   markSyncedNow: () => void;
   enqueueAction: (
@@ -78,6 +90,15 @@ export const useOfflineStore = create<OfflineStoreState>()(
           : navigator.onLine === false
           ? "offline"
           : "online",
+      connectivityMode:
+        typeof navigator === "undefined"
+          ? "ONLINE"
+          : navigator.onLine === false
+          ? "COMPLETELY_OFFLINE"
+          : "ONLINE",
+      internetAvailable: typeof navigator === "undefined" ? true : navigator.onLine !== false,
+      localLanAvailable: typeof navigator === "undefined" ? true : navigator.onLine !== false,
+      activeBackendUrl: null,
       lastOnlineAt: new Date().toISOString(),
       lastSyncAt: null,
       isFlushingQueue: false,
@@ -88,12 +109,52 @@ export const useOfflineStore = create<OfflineStoreState>()(
       setNetworkStatus: (isOnline, nextState) => {
         const prev = get();
         const computedState: NetworkState = nextState || (isOnline ? "online" : "offline");
-        if (prev.isOnline === isOnline && prev.networkState === computedState) return;
+        const computedMode: ConnectivityMode =
+          computedState === "local_network_only"
+            ? "LOCAL_NETWORK_ONLY"
+            : !isOnline || computedState === "offline"
+            ? "COMPLETELY_OFFLINE"
+            : "ONLINE";
+        if (
+          prev.isOnline === isOnline &&
+          prev.networkState === computedState &&
+          prev.connectivityMode === computedMode
+        ) {
+          return;
+        }
         const nowIso = new Date().toISOString();
         set({
           isOnline,
           networkState: computedState,
+          connectivityMode: computedMode,
+          internetAvailable: computedMode === "ONLINE",
+          localLanAvailable: computedMode !== "COMPLETELY_OFFLINE",
           lastOnlineAt: isOnline ? nowIso : prev.lastOnlineAt,
+        });
+      },
+
+      setConnectivityState: ({ mode, internetAvailable, localLanAvailable, activeBackendUrl }) => {
+        const prev = get();
+        const nextIsOnline = mode !== "COMPLETELY_OFFLINE";
+        const nextNetworkState: NetworkState =
+          mode === "ONLINE" ? "online" : mode === "LOCAL_NETWORK_ONLY" ? "local_network_only" : "offline";
+        if (
+          prev.connectivityMode === mode &&
+          prev.internetAvailable === internetAvailable &&
+          prev.localLanAvailable === localLanAvailable &&
+          prev.activeBackendUrl === (activeBackendUrl ?? prev.activeBackendUrl)
+        ) {
+          return;
+        }
+        const nowIso = new Date().toISOString();
+        set({
+          isOnline: nextIsOnline,
+          networkState: nextNetworkState,
+          connectivityMode: mode,
+          internetAvailable,
+          localLanAvailable,
+          activeBackendUrl: activeBackendUrl !== undefined ? activeBackendUrl : prev.activeBackendUrl,
+          lastOnlineAt: nextIsOnline ? nowIso : prev.lastOnlineAt,
         });
       },
 
