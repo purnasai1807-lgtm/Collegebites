@@ -43,7 +43,7 @@ export default function OrderDetailScreen() {
     (API_BASE_URL.includes(":8000")
       ? API_BASE_URL.replace(/\/api\/v1$/, "").replace(":8000", ":5173")
       : API_BASE_URL.replace(/\/api\/v1$/, "")) ||
-    "https://collegebites-smart-campus.vercel.app";
+    "https://collegebites-five.vercel.app";
   const [paying, setPaying] = useState(false);
   const [errMsg, setErrMsg] = useState("");
 
