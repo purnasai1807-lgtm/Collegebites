@@ -4,7 +4,7 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
@@ -88,7 +88,7 @@ def test_first_order_first_receipt_and_independent_sequences(
     unpaid = _checkout_pending_order(client, student["headers"], canteen_id, dish_id, "idem-seq-unpaid-1")
     assert unpaid["order_number"] == "CB-20261213-00001"
     assert re.fullmatch(r"CB-\d{8}-\d{5}", unpaid["order_number"])
-    assert clean_db_and_seed.scalar(select(Receipt).where(Receipt.order_id == unpaid["id"])) is None
+    assert clean_db_and_seed.scalar(select(Receipt).where(Receipt.order_id == UUID(unpaid["id"]))) is None
 
     # Failed payment attempt on Order 1 must also not create a receipt
     fail_res = client.post(
@@ -101,22 +101,24 @@ def test_first_order_first_receipt_and_independent_sequences(
         },
     )
     assert fail_res.status_code == 200, fail_res.text
-    assert clean_db_and_seed.scalar(select(Receipt).where(Receipt.order_id == unpaid["id"])) is None
+    assert clean_db_and_seed.scalar(select(Receipt).where(Receipt.order_id == UUID(unpaid["id"]))) is None
 
     # Order 2: confirmed -> gets CB-20261213-00002, and FIRST receipt REC-20261213-000001
     pending2 = _checkout_pending_order(client, student["headers"], canteen_id, dish_id, "idem-seq-paid-2")
     assert pending2["order_number"] == "CB-20261213-00002"
-    ver2 = _verify_payment(client, student["headers"], pending2)
-    assert ver2["receipt"]["receipt_number"] == "REC-20261213-000001"
-    assert re.fullmatch(r"REC-\d{8}-\d{6}", ver2["receipt"]["receipt_number"])
+    _verify_payment(client, student["headers"], pending2)
+    rec2 = client.get(f"/api/v1/tokens/receipts/{pending2['order_number']}", headers=student["headers"]).json()
+    assert rec2["receipt_number"] == "REC-20261213-000001"
+    assert rec2["order_number"] == "CB-20261213-00002"
+    assert re.fullmatch(r"REC-\d{8}-\d{6}", rec2["receipt_number"])
 
     # Order 3: confirmed -> gets CB-20261213-00003 and REC-20261213-000002
     pending3 = _checkout_pending_order(client, student["headers"], canteen_id, dish_id, "idem-seq-paid-3")
-    ver3 = _verify_payment(client, student["headers"], pending3)
+    _verify_payment(client, student["headers"], pending3)
+    rec3 = client.get(f"/api/v1/tokens/receipts/{pending3['order_number']}", headers=student["headers"]).json()
     assert pending3["order_number"] == "CB-20261213-00003"
-    assert ver3["receipt"]["receipt_number"] == "REC-20261213-000002"
-    assert ver3["receipt"]["receipt_snapshot"]["order_number"] == "CB-20261213-00003"
-    assert ver3["receipt"]["receipt_snapshot"]["receipt_number"] == "REC-20261213-000002"
+    assert rec3["receipt_number"] == "REC-20261213-000002"
+    assert rec3["order_number"] == "CB-20261213-00003"
 
     # Dashboards & drilldown / exports expose exact order_number & receipt_number
     my_orders = client.get("/api/v1/orders/my", headers=student["headers"])
@@ -125,9 +127,9 @@ def test_first_order_first_receipt_and_independent_sequences(
     assert {"CB-20261213-00001", "CB-20261213-00002", "CB-20261213-00003"}.issubset(nums)
 
     kitchen = login_as(client, "kitchen@collegebites.edu", "Staff@12345")
-    k_queue = client.get("/api/v1/kitchen/queue", headers=kitchen["headers"])
+    k_queue = client.get("/api/v1/kitchen/orders", headers=kitchen["headers"])
     assert k_queue.status_code == 200
-    k_nums = {o["order_number"] for o in k_queue.json()["orders"]}
+    k_nums = {o["order_number"] for o in k_queue.json()}
     assert "CB-20261213-00002" in k_nums and "CB-20261213-00003" in k_nums
     assert "CB-20261213-00001" not in k_nums
 
@@ -160,20 +162,23 @@ def test_midnight_ist_reset_and_previous_day_history_preserved(
     monkeypatch.setattr(sequence_service, "get_business_date", lambda at=None: current_day)
 
     o1 = _checkout_pending_order(client, student["headers"], canteen_id, dish_id, "idem-day1-o1")
-    v1 = _verify_payment(client, student["headers"], o1)
+    _verify_payment(client, student["headers"], o1)
     o2 = _checkout_pending_order(client, student["headers"], canteen_id, dish_id, "idem-day1-o2")
-    v2 = _verify_payment(client, student["headers"], o2)
+    _verify_payment(client, student["headers"], o2)
+    r1 = client.get(f"/api/v1/tokens/receipts/{o1['order_number']}", headers=student["headers"]).json()
+    r2 = client.get(f"/api/v1/tokens/receipts/{o2['order_number']}", headers=student["headers"]).json()
     assert o1["order_number"] == "CB-20261213-00001"
     assert o2["order_number"] == "CB-20261213-00002"
-    assert v1["receipt"]["receipt_number"] == "REC-20261213-000001"
-    assert v2["receipt"]["receipt_number"] == "REC-20261213-000002"
+    assert r1["receipt_number"] == "REC-20261213-000001"
+    assert r2["receipt_number"] == "REC-20261213-000002"
 
     # Cross Midnight IST -> Day 2 (Dec 14, 2026 IST)
     current_day = date(2026, 12, 14)
     o3 = _checkout_pending_order(client, student["headers"], canteen_id, dish_id, "idem-day2-o1")
-    v3 = _verify_payment(client, student["headers"], o3)
+    _verify_payment(client, student["headers"], o3)
+    r3 = client.get(f"/api/v1/tokens/receipts/{o3['order_number']}", headers=student["headers"]).json()
     assert o3["order_number"] == "CB-20261214-00001"
-    assert v3["receipt"]["receipt_number"] == "REC-20261214-000001"
+    assert r3["receipt_number"] == "REC-20261214-000001"
 
     # Historical Day 1 records are untouched and still returned in order history
     history = client.get("/api/v1/orders/my", headers=student["headers"]).json()
@@ -202,40 +207,48 @@ def test_payment_retry_reprint_and_offline_sync_preserve_identifiers(
 
     # Verify payment twice (simulating payment callback retry) -> single receipt REC-20261213-000001
     pay_id = "pay_retry_same_001"
-    v1 = _verify_payment(client, student["headers"], pending, pay_id=pay_id)
-    v2 = _verify_payment(client, student["headers"], pending, pay_id=pay_id)
-    assert v1["receipt"]["receipt_number"] == "REC-20261213-000001"
-    assert v2["receipt"]["receipt_number"] == "REC-20261213-000001"
+    _verify_payment(client, student["headers"], pending, pay_id=pay_id)
+    _verify_payment(client, student["headers"], pending, pay_id=pay_id)
+    rec = client.get(f"/api/v1/tokens/receipts/{pending['order_number']}", headers=student["headers"]).json()
+    assert rec["receipt_number"] == "REC-20261213-000001"
 
     # Authorized reprint -> retains REC-20261213-000001 and marks DUPLICATE COPY / REPRINT
     reprint_res = client.post(
         f"/api/v1/printing/receipts/{order_id}/reprint",
         headers=kitchen["headers"],
-        json={"printer_type": "thermal_80mm", "copies": 1, "reason": "Paper roll replaced"},
+        json={"copy_type": "customer", "paper_width": "80mm", "reason": "Paper roll replaced"},
     )
     assert reprint_res.status_code == 200, reprint_res.text
     reprint_body = reprint_res.json()
-    assert reprint_body["receipt_number"] == "REC-20261213-000001"
     assert reprint_body["order_number"] == "CB-20261213-00001"
-    assert reprint_body["reprint_count"] == 1
+    clean_db_and_seed.expire_all()
+    receipt_row = clean_db_and_seed.scalar(select(Receipt).where(Receipt.order_id == UUID(order_id)))
+    assert receipt_row is not None
+    assert receipt_row.receipt_number == "REC-20261213-000001"
+    assert receipt_row.reprint_count == 1
 
     # Offline journal batch sync does not mutate or generate new order/receipt numbers
     sync_res = client.post(
         "/api/v1/sync/journal/batch",
         headers=kitchen["headers"],
         json={
-            "events": [
+            "authority_id": "kitchen-tablet-01",
+            "entries": [
                 {
-                    "idempotency_key": f"offline-status-{uuid4().hex[:8]}",
-                    "entity_type": "order",
-                    "entity_id": order_id,
-                    "operation": "status_sync_note",
-                    "payload": {"order_number": "CB-20261213-00001", "receipt_number": "REC-20261213-000001"},
+                    "local_reference": f"offline-status-{uuid4().hex[:8]}",
+                    "record_type": "order_status",
+                    "payload": {"order_id": order_id, "status": "ACCEPTED"},
                 }
-            ]
+            ],
         },
     )
     assert sync_res.status_code == 200, sync_res.text
+
+    clean_db_and_seed.expire_all()
+    refreshed_order = clean_db_and_seed.get(Order, UUID(order_id))
+    assert refreshed_order is not None and refreshed_order.order_number == "CB-20261213-00001"
+    refreshed_rec = clean_db_and_seed.scalar(select(Receipt).where(Receipt.order_id == UUID(order_id)))
+    assert refreshed_rec is not None and refreshed_rec.receipt_number == "REC-20261213-000001"
 
     # Confirm counters stay at 1 for order and 1 for receipt
     order_cnt = clean_db_and_seed.scalar(

@@ -56,10 +56,10 @@ from app.schemas.payment import (
     PrinterDeviceCreateRequest,
     PrinterDeviceOut,
 )
+from app.services import sequence_service
 from app.services.audit_service import record_audit_log
 from app.services.college_service import get_or_create_college_settings
 from app.services.qr_location_service import render_qr_base64, render_qr_png_bytes
-from app.services.sequence_service import allocate_daily_receipt_number, get_business_date
 
 PICKUP_INSTRUCTIONS = [
     "Show this token at the pickup counter.",
@@ -120,8 +120,8 @@ def create_receipt_for_order(db: Session, order: Order, pickup_token: PickupToke
 
     confirmed_ts = (payment.confirmed_at or datetime.now(timezone.utc)).astimezone(get_college_tz(college.college_timezone))
     est_pickup_ts = (order.estimated_pickup_at or payment.confirmed_at or datetime.now(timezone.utc)).astimezone(get_college_tz(college.college_timezone))
-    receipt_bdate = get_business_date(payment.confirmed_at or datetime.now(timezone.utc))
-    receipt_bdate, receipt_daily_seq, receipt_number = allocate_daily_receipt_number(
+    receipt_bdate = sequence_service.get_business_date(payment.confirmed_at or datetime.now(timezone.utc))
+    receipt_bdate, receipt_daily_seq, receipt_number = sequence_service.allocate_daily_receipt_number(
         db, business_date=receipt_bdate
     )
 
