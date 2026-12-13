@@ -22,7 +22,7 @@ from app.models.engagement import Review, SupportTicket
 from app.models.inventory import InventoryItem, PurchaseOrder, StockBatch, StockMovement, WastageRecord
 from app.models.menu import FoodCategory, FoodItem, Ingredient, Recipe, RecipeIngredient
 from app.models.order import Order, OrderItem, OrderStatusHistory
-from app.models.payment import Payment, PickupToken
+from app.models.payment import Payment, PickupToken, Receipt
 from app.models.staff import StaffAttendance, StaffTask
 
 PENDING_ACTIVE_STATUSES = ("PAYMENT_PENDING", "PAYMENT_CONFIRMED", "PLACED", "ACCEPTED", "PREPARING", "READY")
@@ -1916,6 +1916,11 @@ def get_order_details_page(
         if oids
         else {}
     )
+    receipts_map = (
+        {r.order_id: r.receipt_number for r in db.scalars(select(Receipt).where(Receipt.order_id.in_(oids))).all()}
+        if oids
+        else {}
+    )
     item_cnts: dict[UUID, int] = {}
     if oids:
         for oid, qsum in db.execute(
@@ -1932,6 +1937,7 @@ def get_order_details_page(
         items.append({
             "order_id": str(o.id),
             "order_number": o.order_number,
+            "receipt_number": receipts_map.get(o.id),
             "token_code": tokens.get(o.id),
             "customer_name": u_name or o.guest_name or "Walk-in / Guest",
             "counter_name": cnt_name,

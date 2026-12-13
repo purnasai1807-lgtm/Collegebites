@@ -36,6 +36,7 @@ from app.services.audit_service import record_audit_log
 from app.services.cart_service import _validate_food_customizations, add_item_to_cart, calculate_cart_summary, evaluate_coupon_discount, get_active_cart
 from app.services.college_service import compute_canteen_live_status, get_college_config_snapshot, get_or_create_college_settings
 from app.services.menu_service import compute_schedule_availability_map
+from app.services.sequence_service import allocate_daily_order_number
 from app.websockets import emit_order_event_sync
 
 _LAST_SLOT_CLEANUP_MONOTONIC: float = 0.0
@@ -72,42 +73,9 @@ def _quantize(val: Decimal) -> Decimal:
     return val.quantize(Decimal("0.01"))
 
 
-_ORDER_SEQ_LOCK = threading.Lock()
-_ORDER_SEQ_FALLBACK: dict[str, int] = {}
-
-
 def _generate_order_number(db: Session) -> str:
-    """Lock-free monotonic order number generator (PG sequence; thread-safe monotonic counter on SQLite)."""
-    today_str = today_college().strftime("%Y%m%d")
-    prefix = f"CB-{today_str}-"
-    if db.bind and db.bind.dialect.name == "postgresql":
-        try:
-            with db.begin_nested():
-                seq_val = int(db.execute(text("SELECT nextval('order_number_seq')")).scalar_one())
-            return f"{prefix}{seq_val:06d}"
-        except Exception:
-            # Ensure sequence exists in fresh PostgreSQL environments without poisoning outer transaction
-            with db.begin_nested():
-                db.execute(text("CREATE SEQUENCE IF NOT EXISTS order_number_seq START WITH 1 INCREMENT BY 1"))
-                seq_val = int(db.execute(text("SELECT nextval('order_number_seq')")).scalar_one())
-            return f"{prefix}{seq_val:06d}"
-
-    with _ORDER_SEQ_LOCK:
-        max_num = db.scalar(select(func.max(Order.order_number)).where(Order.order_number.like(f"{prefix}%")))
-        db_seq = 0
-        if max_num:
-            try:
-                db_seq = int(max_num.rsplit("-", 1)[-1])
-            except ValueError:
-                db_seq = 0
-        seq = max(db_seq, _ORDER_SEQ_FALLBACK.get(today_str, 0)) + 1
-        while True:
-            candidate = f"{prefix}{seq:06d}"
-            exists = db.scalar(select(Order.id).where(Order.order_number == candidate))
-            if not exists:
-                _ORDER_SEQ_FALLBACK[today_str] = seq
-                return candidate
-            seq += 1
+    """Generate the next atomic daily IST order number (CB-YYYYMMDD-NNNNN)."""
+    return allocate_daily_order_number(db)[2]
 
 
 def rollback_unpaid_incentives(db: Session, order: Order) -> None:
@@ -815,8 +783,11 @@ def checkout_order(
         if is_guest:
             raw_guest_token, guest_token_hash = generate_guest_access_token()
 
+        order_bdate, order_daily_seq, order_number = allocate_daily_order_number(db)
         order = Order(
-            order_number=_generate_order_number(db),
+            order_number=order_number,
+            business_date=order_bdate,
+            daily_order_sequence=order_daily_seq,
             idempotency_key=payload.idempotency_key,
             canteen_id=canteen.id,
             counter_id=counter_id,

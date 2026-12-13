@@ -100,9 +100,12 @@ class Order(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         Index("ix_orders_created_at", "created_at"),
         Index("ix_orders_active_deadline", "status", "prep_deadline_at", "is_delayed"),
         Index("ix_orders_payment_confirmed_at", "payment_status", "confirmed_at"),
+        UniqueConstraint("business_date", "daily_order_sequence", name="uq_orders_business_date_seq"),
     )
 
     order_number: Mapped[str] = mapped_column(String(40), nullable=False, unique=True, index=True)
+    business_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, index=True)
+    daily_order_sequence: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     idempotency_key: Mapped[Optional[str]] = mapped_column(String(120), unique=True, index=True)
     canteen_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("canteens.id", ondelete="RESTRICT"), nullable=False, index=True)
     counter_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("counters.id", ondelete="RESTRICT"), nullable=True)
@@ -257,3 +260,16 @@ class SlotReservation(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     order_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("orders.id", ondelete="CASCADE"), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="reserved")  # reserved | released | fulfilled
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class DailySequenceCounter(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Durable per-day (Asia/Kolkata) atomic counter for Order Numbers and Receipt Numbers."""
+
+    __tablename__ = "daily_sequence_counters"
+    __table_args__ = (
+        UniqueConstraint("sequence_type", "business_date", name="uq_daily_seq_type_date"),
+    )
+
+    sequence_type: Mapped[str] = mapped_column(String(32), nullable=False)  # order | receipt
+    business_date: Mapped[date] = mapped_column(Date, nullable=False, index=True)
+    last_sequence: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

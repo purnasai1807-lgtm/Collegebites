@@ -17,8 +17,8 @@ from app.models.menu import FoodItem
 from app.models.order import Order, OrderItem, OrderStatusHistory
 from app.models.payment import Payment
 from app.services.audit_service import record_audit_log
-from app.services.order_service import _generate_order_number
 from app.services.receipt_service import create_receipt_for_order, ensure_customer_receipt_print_job
+from app.services.sequence_service import allocate_daily_order_number
 from app.services.token_service import generate_token_and_qr_for_confirmed_order
 from app.websockets import emit_order_event_sync
 
@@ -394,8 +394,11 @@ def _dispatch_bulk_order_to_canteen_pipeline(
         return
 
     now = datetime.now(timezone.utc)
+    order_bdate, order_daily_seq, order_number = allocate_daily_order_number(db)
     order = Order(
-        order_number=_generate_order_number(db),
+        order_number=order_number,
+        business_date=order_bdate,
+        daily_order_sequence=order_daily_seq,
         idempotency_key=f"ebo-ord-{bo.id}",
         canteen_id=bo.canteen_id,
         counter_id=counter.id,

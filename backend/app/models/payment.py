@@ -211,6 +211,7 @@ class Receipt(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = "receipts"
     __table_args__ = (
         UniqueConstraint("order_id", name="uq_receipts_order"),
+        UniqueConstraint("business_date", "daily_receipt_sequence", name="uq_receipts_business_date_seq"),
         Index("ix_receipts_user_created", "user_id", "created_at"),
     )
 
@@ -219,6 +220,8 @@ class Receipt(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         ForeignKey("users.id", name="fk_receipts_user_id", ondelete="SET NULL"), nullable=True, index=True
     )
     receipt_number: Mapped[str] = mapped_column(String(48), nullable=False, unique=True)
+    business_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, index=True)
+    daily_receipt_sequence: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     pickup_token_code: Mapped[str] = mapped_column(String(16), nullable=False)
     reprint_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     receipt_snapshot: Mapped[dict] = mapped_column(JSON, nullable=False)

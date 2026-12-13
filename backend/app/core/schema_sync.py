@@ -69,11 +69,13 @@ def _schema_needs_sync(insp) -> bool:
         return False
     if not insp.has_table("printer_devices") or not insp.has_table("print_attempts"):
         return True
+    if not insp.has_table("daily_sequence_counters"):
+        return True
     p_cols = {c["name"] for c in insp.get_columns("printer_devices")}
     if "last_successful_print_at" not in p_cols or "hardware_flags" not in p_cols:
         return True
     receipt_cols = {c["name"] for c in insp.get_columns("receipts")}
-    if "user_id" not in receipt_cols:
+    if "user_id" not in receipt_cols or "business_date" not in receipt_cols or "daily_receipt_sequence" not in receipt_cols:
         return True
     job_cols = {c["name"] for c in insp.get_columns("receipt_print_jobs")}
     if any(col not in job_cols for col in _REQUIRED_PRINT_JOB_COLS):
@@ -82,6 +84,8 @@ def _schema_needs_sync(insp) -> bool:
         order_col_info = insp.get_columns("orders")
         order_cols = {c["name"] for c in order_col_info}
         if any(col not in order_cols for col in _REQUIRED_ORDER_COLS):
+            return True
+        if "business_date" not in order_cols or "daily_order_sequence" not in order_cols:
             return True
         if any(c["name"] == "counter_id" and c.get("nullable") is False for c in order_col_info):
             return True
@@ -193,6 +197,7 @@ def _ensure_indexes(conn: Connection, statements: Iterable[str]) -> None:
 
 def _apply_idempotent_ddl(target_engine: Engine) -> None:
     from app.models.campus_ops import AutomationEvent
+    from app.models.order import DailySequenceCounter
     from app.models.payment import PrintAttempt, PrinterDevice
     from app.models.system import LocalTransactionJournal
 
@@ -205,6 +210,7 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
     PrintAttempt.__table__.create(bind=target_engine, checkfirst=True)
     AutomationEvent.__table__.create(bind=target_engine, checkfirst=True)
     LocalTransactionJournal.__table__.create(bind=target_engine, checkfirst=True)
+    DailySequenceCounter.__table__.create(bind=target_engine, checkfirst=True)
 
     with target_engine.begin() as conn:
         if dialect == "postgresql":
@@ -290,6 +296,20 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
                 "CREATE INDEX IF NOT EXISTS ix_receipts_user_created ON receipts (user_id, created_at)",
             ],
         )
+        rec_cols_now = {c["name"] for c in insp.get_columns("receipts")}
+        for col_name, col_def in (("business_date", "DATE"), ("daily_receipt_sequence", "INTEGER")):
+            if col_name not in rec_cols_now:
+                if dialect == "postgresql":
+                    conn.execute(text(f"ALTER TABLE receipts ADD COLUMN IF NOT EXISTS {col_name} {col_def}"))
+                else:
+                    conn.execute(text(f"ALTER TABLE receipts ADD COLUMN {col_name} {col_def}"))
+        _ensure_indexes(
+            conn,
+            [
+                "CREATE INDEX IF NOT EXISTS ix_receipts_business_date ON receipts (business_date)",
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_receipts_business_date_seq ON receipts (business_date, daily_receipt_sequence)",
+            ],
+        )
         conn.execute(
             text(
                 """
@@ -317,6 +337,8 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
                 ("warning_10_sent_at", ts_type),
                 ("warning_5_sent_at", ts_type),
                 ("delay_notified_at", ts_type),
+                ("business_date", "DATE"),
+                ("daily_order_sequence", "INTEGER"),
             ]
             for col_name, col_def in order_col_defs:
                 if col_name not in order_cols:
@@ -324,6 +346,13 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
                         conn.execute(text(f"ALTER TABLE orders ADD COLUMN IF NOT EXISTS {col_name} {col_def}"))
                     else:
                         conn.execute(text(f"ALTER TABLE orders ADD COLUMN {col_name} {col_def}"))
+            _ensure_indexes(
+                conn,
+                [
+                    "CREATE INDEX IF NOT EXISTS ix_orders_business_date ON orders (business_date)",
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_orders_business_date_seq ON orders (business_date, daily_order_sequence)",
+                ],
+            )
             if "status" in order_cols:
                 _ensure_indexes(
                     conn,

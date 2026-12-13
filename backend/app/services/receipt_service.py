@@ -59,6 +59,7 @@ from app.schemas.payment import (
 from app.services.audit_service import record_audit_log
 from app.services.college_service import get_or_create_college_settings
 from app.services.qr_location_service import render_qr_base64, render_qr_png_bytes
+from app.services.sequence_service import allocate_daily_receipt_number, get_business_date
 
 PICKUP_INSTRUCTIONS = [
     "Show this token at the pickup counter.",
@@ -119,7 +120,10 @@ def create_receipt_for_order(db: Session, order: Order, pickup_token: PickupToke
 
     confirmed_ts = (payment.confirmed_at or datetime.now(timezone.utc)).astimezone(get_college_tz(college.college_timezone))
     est_pickup_ts = (order.estimated_pickup_at or payment.confirmed_at or datetime.now(timezone.utc)).astimezone(get_college_tz(college.college_timezone))
-    receipt_number = f"REC-{order.order_number[3:]}" if order.order_number.startswith("CB-") else f"REC-{order.order_number}"
+    receipt_bdate = get_business_date(payment.confirmed_at or datetime.now(timezone.utc))
+    receipt_bdate, receipt_daily_seq, receipt_number = allocate_daily_receipt_number(
+        db, business_date=receipt_bdate
+    )
 
     snapshot: dict[str, Any] = {
         "brand": "COLLEGEBITES",
@@ -167,6 +171,8 @@ def create_receipt_for_order(db: Session, order: Order, pickup_token: PickupToke
         order_id=order.id,
         user_id=order.customer_id,
         receipt_number=receipt_number,
+        business_date=receipt_bdate,
+        daily_receipt_sequence=receipt_daily_seq,
         pickup_token_code=pickup_token.token_code,
         reprint_count=0,
         receipt_snapshot=snapshot,
