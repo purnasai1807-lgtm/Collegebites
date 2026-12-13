@@ -482,9 +482,29 @@ export interface PrinterDevice {
   current_job_id?: string | null;
   current_order_number?: string | null;
   last_heartbeat_at?: string | null;
+  last_successful_print_at?: string | null;
+  hardware_flags?: Record<string, boolean> | null;
   last_error?: string | null;
   created_at: string;
   updated_at: string;
+}
+
+export interface PrintAttempt {
+  id: string;
+  print_job_id: string;
+  printer_device_id?: string | null;
+  attempt_number: number;
+  status: string;
+  delivery_stage: string;
+  completion_confirmed: boolean;
+  confirmation_source?: string | null;
+  failure_code?: string | null;
+  failure_reason?: string | null;
+  bytes_sent: number;
+  segments_sent: number;
+  started_at: string;
+  finished_at?: string | null;
+  created_at: string;
 }
 
 export interface PrintJob {
@@ -520,6 +540,13 @@ export interface PrintJob {
   next_retry_at?: string | null;
   claimed_by_agent?: string | null;
   error_message?: string | null;
+  delivery_stage?: string;
+  completion_confirmed?: boolean;
+  confirmation_source?: string | null;
+  failure_code?: string | null;
+  reconciled_by_user_id?: string | null;
+  reconciled_at?: string | null;
+  reconciliation_notes?: string | null;
   created_at: string;
 }
 
@@ -531,9 +558,14 @@ export interface KitchenPrintDashboard {
     pending_count: number;
     printing_count: number;
     paused_count: number;
+    interrupted_count?: number;
+    retry_pending_count?: number;
     completed_count: number;
     failed_count: number;
     outcome_unknown_count?: number;
+    cancelled_count?: number;
+    customer_receipt_count?: number;
+    kitchen_receipt_count?: number;
     currently_printing_order?: string | null;
     currently_printing_token?: string | null;
     online_printers: number;

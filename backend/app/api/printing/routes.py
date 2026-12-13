@@ -29,13 +29,16 @@ from app.schemas.payment import (
     AgentJobPauseRequest,
     AgentJobProgressRequest,
     KitchenPrintDashboardOut,
+    PrintAttemptOut,
     PrintHistoryOut,
     PrintJobOut,
+    PrintJobReconcileRequest,
     PrintReceiptRequest,
     PrinterDeviceCreateRequest,
     PrinterRegistrationOut,
     PrinterReassignmentRequest,
     PrinterDeviceOut,
+    ReceiptReprintRequest,
 )
 from app.services import receipt_service
 
@@ -196,19 +199,113 @@ def reprint_kitchen_receipt(
     )
 
 
+@router.get("/jobs/{job_id}/attempts", response_model=list[PrintAttemptOut])
+def list_job_print_attempts(
+    job_id: UUID,
+    principal: AuthenticatedPrincipal = Depends(require_roles(*STAFF_PRINT_ROLES)),
+    db: Session = Depends(get_db),
+):
+    job = db.get(ReceiptPrintJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Print job not found")
+    ord_row = db.get(Order, job.order_id)
+    if ord_row:
+        enforce_canteen_scope(principal, ord_row.canteen_id)
+    return receipt_service.list_print_attempts(db, job_id)
+
+
+@router.post("/jobs/{job_id}/reconcile")
+def reconcile_print_job(
+    job_id: UUID,
+    payload: PrintJobReconcileRequest,
+    principal: AuthenticatedPrincipal = Depends(require_roles(*STAFF_PRINT_ROLES)),
+    db: Session = Depends(get_db),
+):
+    job = db.get(ReceiptPrintJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Print job not found")
+    ord_row = db.get(Order, job.order_id)
+    if ord_row:
+        enforce_canteen_scope(principal, ord_row.canteen_id)
+    is_mgr = principal.has_role(ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN, ROLE_CANTEEN_MANAGER)
+    return receipt_service.reconcile_print_job(
+        db,
+        job_id,
+        resolution=payload.resolution,
+        reason=payload.reason,
+        actor_user_id=principal.user.id,
+        actor_label=principal.user.full_name,
+        is_manager=is_mgr,
+        paper_width=payload.paper_width,
+    )
+
+
+@router.post("/receipts/{order_id_or_number}/reprint", response_model=PrintJobOut)
+def reprint_authorized_receipt(
+    order_id_or_number: str,
+    payload: ReceiptReprintRequest,
+    principal: AuthenticatedPrincipal = Depends(require_roles(*STAFF_PRINT_ROLES)),
+    db: Session = Depends(get_db),
+):
+    return receipt_service.trigger_authorized_reprint(
+        db,
+        order_id_or_number,
+        copy_type=payload.copy_type,
+        actor_user_id=principal.user.id,
+        actor_label=principal.user.full_name,
+        staff_canteen_id=_print_staff_cid(principal),
+        paper_width=payload.paper_width,
+        reason=payload.reason,
+    )
+
+
+@router.post("/printers/{printer_id}/probe", response_model=PrinterDeviceOut)
+def probe_printer_status(
+    printer_id: UUID,
+    principal: AuthenticatedPrincipal = Depends(require_roles(*STAFF_PRINT_ROLES)),
+    db: Session = Depends(get_db),
+):
+    printer = db.get(PrinterDevice, printer_id)
+    if not printer:
+        raise HTTPException(status_code=404, detail="Printer not found")
+    enforce_canteen_scope(principal, printer.canteen_id)
+    return receipt_service.probe_printer_device(db, printer_id, actor_user_id=principal.user.id)
+
+
 @router.get("/kitchen/dashboard", response_model=KitchenPrintDashboardOut)
 def get_kitchen_printer_dashboard(
     canteen_id: Optional[UUID] = Query(default=None),
+    scope: str = Query(default="kitchen", pattern="^(kitchen|counter|all)$"),
     status: Optional[str] = Query(
         default=None,
-        pattern="^(pending|queued|printing|paused|completed|failed|printer_offline|out_of_paper|cover_open|outcome_unknown|retry_scheduled|manual_intervention_required)$",
+        pattern="^(pending|queued|printing|paused|interrupted|retry_pending|completed|failed|cancelled|printer_offline|out_of_paper|cover_open|outcome_unknown|retry_scheduled|manual_intervention_required)$",
     ),
     limit: int = Query(default=100, ge=1, le=200),
     principal: AuthenticatedPrincipal = Depends(require_roles(*KOT_PRINT_ROLES)),
     db: Session = Depends(get_db),
 ):
     scoped_cid = scoped_canteen_for_principal(principal, canteen_id)
-    return receipt_service.build_kitchen_print_dashboard(db, canteen_id=scoped_cid, status_filter=status, limit=limit)
+    return receipt_service.build_kitchen_print_dashboard(
+        db, canteen_id=scoped_cid, status_filter=status, limit=limit, scope=scope
+    )
+
+
+@router.get("/dashboard", response_model=KitchenPrintDashboardOut)
+def get_unified_printer_dashboard(
+    canteen_id: Optional[UUID] = Query(default=None),
+    scope: str = Query(default="all", pattern="^(kitchen|counter|all)$"),
+    status: Optional[str] = Query(
+        default=None,
+        pattern="^(pending|queued|printing|paused|interrupted|retry_pending|completed|failed|cancelled|printer_offline|out_of_paper|cover_open|outcome_unknown|retry_scheduled|manual_intervention_required)$",
+    ),
+    limit: int = Query(default=100, ge=1, le=200),
+    principal: AuthenticatedPrincipal = Depends(require_roles(*STAFF_PRINT_ROLES)),
+    db: Session = Depends(get_db),
+):
+    scoped_cid = scoped_canteen_for_principal(principal, canteen_id)
+    return receipt_service.build_kitchen_print_dashboard(
+        db, canteen_id=scoped_cid, status_filter=status, limit=limit, scope=scope
+    )
 
 
 @router.post("/kitchen/printers/register", response_model=PrinterRegistrationOut, status_code=201)
@@ -271,7 +368,7 @@ def list_print_jobs(
     job_type: Optional[str] = Query(default=None, pattern="^(customer_receipt|kitchen_receipt|kot)$"),
     status: Optional[str] = Query(
         default=None,
-        pattern="^(pending|queued|printing|paused|completed|failed|printer_offline|out_of_paper|cover_open|outcome_unknown|retry_scheduled|manual_intervention_required)$",
+        pattern="^(pending|queued|printing|paused|interrupted|retry_pending|completed|failed|cancelled|printer_offline|out_of_paper|cover_open|outcome_unknown|retry_scheduled|manual_intervention_required)$",
     ),
     order_id: Optional[UUID] = Query(default=None),
     canteen_id: Optional[UUID] = Query(default=None),

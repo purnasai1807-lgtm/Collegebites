@@ -26,7 +26,16 @@ const STEPS = [
 export default function OrderDetailScreen() {
   const { orderNumber } = useLocalSearchParams<{ orderNumber: string }>();
   const router = useRouter();
-  const { accessToken, guestOrderTokens, cachedOrders, saveCachedOrder, setCanteen } = useMobileStore();
+  const {
+    accessToken,
+    guestOrderTokens,
+    cachedOrders,
+    cachedReceipts,
+    saveCachedOrder,
+    saveCachedReceipt,
+    setCanteen,
+    isOnline,
+  } = useMobileStore();
   const gToken = orderNumber ? guestOrderTokens[orderNumber] : undefined;
   const suffix = gToken ? `?guest_token=${encodeURIComponent(gToken)}` : "";
   const webAppBase =
@@ -51,17 +60,22 @@ export default function OrderDetailScreen() {
       if (orderNumber) saveCachedOrder(orderNumber, data);
       return data;
     },
-    refetchInterval: 12000,
+    refetchInterval: isOnline ? 12000 : false,
   });
 
   const order = liveOrder || (orderNumber ? cachedOrders[orderNumber] : null);
   const isOfflineCache = !liveOrder && Boolean(order);
 
-  const { data: receipt } = useQuery<any>({
+  const { data: liveReceipt } = useQuery<any>({
     queryKey: ["m-receipt", orderNumber],
     enabled: Boolean(order?.payment_status === "CONFIRMED" && orderNumber),
-    queryFn: () => tokensApi.getReceipt(String(orderNumber), gToken),
+    queryFn: async () => {
+      const data = await tokensApi.getReceipt(String(orderNumber), gToken);
+      if (orderNumber) saveCachedReceipt(String(orderNumber), data);
+      return data;
+    },
   });
+  const receipt = liveReceipt || (orderNumber ? cachedReceipts[String(orderNumber)] : null);
 
   const { data: invoice } = useQuery<any>({
     queryKey: ["m-invoice", order?.id],

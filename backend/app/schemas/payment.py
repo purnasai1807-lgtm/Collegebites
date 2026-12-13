@@ -122,7 +122,45 @@ class PrintJobOut(ORMModel):
     next_retry_at: Optional[datetime] = None
     claimed_by_agent: Optional[str] = None
     error_message: Optional[str]
+    delivery_stage: str = "queued"
+    completion_confirmed: bool = False
+    confirmation_source: Optional[str] = None
+    failure_code: Optional[str] = None
+    reconciled_by_user_id: Optional[UUID] = None
+    reconciled_at: Optional[datetime] = None
+    reconciliation_notes: Optional[str] = None
     created_at: datetime
+
+
+class PrintAttemptOut(ORMModel):
+    id: UUID
+    print_job_id: UUID
+    printer_device_id: Optional[UUID] = None
+    attempt_number: int
+    status: str
+    delivery_stage: str
+    completion_confirmed: bool = False
+    confirmation_source: Optional[str] = None
+    failure_code: Optional[str] = None
+    failure_reason: Optional[str] = None
+    bytes_sent: int = 0
+    segments_sent: int = 0
+    started_at: datetime
+    finished_at: Optional[datetime] = None
+    metadata_json: Optional[dict[str, Any]] = None
+    created_at: datetime
+
+
+class PrintJobReconcileRequest(BaseModel):
+    resolution: str = Field(pattern="^(confirm_printed|authorized_reprint|cancel)$")
+    reason: str = Field(min_length=3, max_length=255)
+    paper_width: Optional[str] = Field(default=None, pattern="^(58mm|80mm)$")
+
+
+class ReceiptReprintRequest(BaseModel):
+    copy_type: str = Field(default="customer", pattern="^(customer|kitchen)$")
+    paper_width: Optional[str] = Field(default=None, pattern="^(58mm|80mm)$")
+    reason: Optional[str] = Field(default=None, max_length=255)
 
 
 class PrintHistoryOut(ORMModel):
@@ -171,6 +209,8 @@ class PrinterDeviceOut(ORMModel):
     current_job_id: Optional[UUID] = None
     current_order_number: Optional[str] = None
     last_heartbeat_at: Optional[datetime] = None
+    last_successful_print_at: Optional[datetime] = None
+    hardware_flags: Optional[dict[str, Any]] = None
     last_error: Optional[str] = None
     created_at: datetime
     updated_at: datetime
@@ -194,6 +234,7 @@ class AgentHeartbeatRequest(BaseModel):
     supports_realtime_status: Optional[bool] = None
     supports_resume_offset: Optional[bool] = None
     current_job_id: Optional[UUID] = None
+    hardware_flags: Optional[dict[str, Any]] = None
     last_error: Optional[str] = Field(default=None, max_length=255)
 
 
@@ -206,6 +247,8 @@ class AgentJobProgressRequest(BaseModel):
 class AgentJobPauseRequest(BaseModel):
     reason: str = Field(default="out_of_paper", min_length=2, max_length=255)
     paper_status: str = Field(default="out_of_paper", pattern="^(out_of_paper|low|available|unknown)$")
+    failure_code: Optional[str] = Field(default=None, max_length=48)
+    hardware_flags: Optional[dict[str, Any]] = None
     printed_segment_index: int = Field(default=0, ge=0)
     printed_byte_offset: int = Field(default=0, ge=0)
     supports_resume_offset: bool = True
@@ -217,12 +260,18 @@ class AgentJobCompleteRequest(BaseModel):
     printed_segment_index: Optional[int] = Field(default=None, ge=0)
     printed_byte_offset: Optional[int] = Field(default=None, ge=0)
     printed_by_label: Optional[str] = Field(default=None, max_length=120)
+    delivery_stage: str = Field(default="confirmed", pattern="^(transmitted|completed|confirmed)$")
+    completion_confirmed: bool = True
+    confirmation_source: Optional[str] = Field(default="escpos_realtime_status", max_length=48)
 
 
 class AgentJobFailRequest(BaseModel):
     error_message: str = Field(min_length=2, max_length=255)
     printer_offline: bool = False
     outcome_unknown: bool = False
+    interrupted: bool = False
+    failure_code: Optional[str] = Field(default=None, max_length=48)
+    hardware_flags: Optional[dict[str, Any]] = None
     retry_delay_seconds: int = Field(default=15, ge=5, le=3600)
     printed_segment_index: int = Field(default=0, ge=0)
     printed_byte_offset: int = Field(default=0, ge=0)
@@ -233,9 +282,14 @@ class KitchenPrintSummaryOut(BaseModel):
     pending_count: int
     printing_count: int
     paused_count: int
+    interrupted_count: int = 0
+    retry_pending_count: int = 0
     completed_count: int
     failed_count: int
     outcome_unknown_count: int = 0
+    cancelled_count: int = 0
+    customer_receipt_count: int = 0
+    kitchen_receipt_count: int = 0
     currently_printing_order: Optional[str] = None
     currently_printing_token: Optional[str] = None
     online_printers: int

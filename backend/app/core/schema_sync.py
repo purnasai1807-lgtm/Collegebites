@@ -30,6 +30,13 @@ _REQUIRED_PRINT_JOB_COLS = (
     "completed_at",
     "next_retry_at",
     "claimed_by_agent",
+    "delivery_stage",
+    "completion_confirmed",
+    "confirmation_source",
+    "failure_code",
+    "reconciled_by_user_id",
+    "reconciled_at",
+    "reconciliation_notes",
 )
 
 
@@ -60,7 +67,10 @@ def _schema_needs_sync(insp) -> bool:
     # Skip empty/uninitialized databases (those belong to `alembic upgrade head` or `Base.metadata.create_all`)
     if not insp.has_table("receipts") or not insp.has_table("receipt_print_jobs"):
         return False
-    if not insp.has_table("printer_devices"):
+    if not insp.has_table("printer_devices") or not insp.has_table("print_attempts"):
+        return True
+    p_cols = {c["name"] for c in insp.get_columns("printer_devices")}
+    if "last_successful_print_at" not in p_cols or "hardware_flags" not in p_cols:
         return True
     receipt_cols = {c["name"] for c in insp.get_columns("receipts")}
     if "user_id" not in receipt_cols:
@@ -183,14 +193,16 @@ def _ensure_indexes(conn: Connection, statements: Iterable[str]) -> None:
 
 def _apply_idempotent_ddl(target_engine: Engine) -> None:
     from app.models.campus_ops import AutomationEvent
-    from app.models.payment import PrinterDevice
+    from app.models.payment import PrintAttempt, PrinterDevice
     from app.models.system import LocalTransactionJournal
 
     dialect = target_engine.dialect.name
     uuid_type = "UUID" if dialect == "postgresql" else "CHAR(32)"
     ts_type = "TIMESTAMPTZ" if dialect == "postgresql" else "DATETIME"
+    json_type = "JSON"
 
     PrinterDevice.__table__.create(bind=target_engine, checkfirst=True)
+    PrintAttempt.__table__.create(bind=target_engine, checkfirst=True)
     AutomationEvent.__table__.create(bind=target_engine, checkfirst=True)
     LocalTransactionJournal.__table__.create(bind=target_engine, checkfirst=True)
 
@@ -221,6 +233,13 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
             ("completed_at", ts_type),
             ("next_retry_at", ts_type),
             ("claimed_by_agent", "VARCHAR(120)"),
+            ("delivery_stage", "VARCHAR(32) NOT NULL DEFAULT 'queued'"),
+            ("completion_confirmed", f"BOOLEAN NOT NULL DEFAULT {'FALSE' if dialect == 'postgresql' else '0'}"),
+            ("confirmation_source", "VARCHAR(48)"),
+            ("failure_code", "VARCHAR(48)"),
+            ("reconciled_by_user_id", f"{uuid_type} REFERENCES users(id) ON DELETE SET NULL"),
+            ("reconciled_at", ts_type),
+            ("reconciliation_notes", "VARCHAR(255)"),
         ]
         for col_name, col_def in job_col_defs:
             if col_name not in job_cols:
@@ -228,6 +247,17 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
                     conn.execute(text(f"ALTER TABLE receipt_print_jobs ADD COLUMN IF NOT EXISTS {col_name} {col_def}"))
                 else:
                     conn.execute(text(f"ALTER TABLE receipt_print_jobs ADD COLUMN {col_name} {col_def}"))
+
+        p_cols = {c["name"] for c in insp.get_columns("printer_devices")}
+        for col_name, col_def in (
+            ("last_successful_print_at", ts_type),
+            ("hardware_flags", json_type),
+        ):
+            if col_name not in p_cols:
+                if dialect == "postgresql":
+                    conn.execute(text(f"ALTER TABLE printer_devices ADD COLUMN IF NOT EXISTS {col_name} {col_def}"))
+                else:
+                    conn.execute(text(f"ALTER TABLE printer_devices ADD COLUMN {col_name} {col_def}"))
 
         _ensure_indexes(
             conn,

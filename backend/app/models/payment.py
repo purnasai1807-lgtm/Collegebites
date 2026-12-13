@@ -251,6 +251,8 @@ class PrinterDevice(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     supports_resume_offset: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     current_job_id: Mapped[Optional[uuid.UUID]] = mapped_column(nullable=True)
     last_heartbeat_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_successful_print_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    hardware_flags: Mapped[Optional[dict]] = mapped_column(JSON, default=dict)
     last_error: Mapped[Optional[str]] = mapped_column(String(255))
 
 
@@ -292,7 +294,43 @@ class ReceiptPrintJob(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     next_retry_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     claimed_by_agent: Mapped[Optional[str]] = mapped_column(String(120))
     error_message: Mapped[Optional[str]] = mapped_column(String(255))
+    delivery_stage: Mapped[str] = mapped_column(String(32), nullable=False, default="queued")  # queued | accepted | transmitted | completed | confirmed | uncertain
+    completion_confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    confirmation_source: Mapped[Optional[str]] = mapped_column(String(48))  # escpos_realtime_status | tcp_ack | spooler_handover | staff_reconciliation | browser_dialog
+    failure_code: Mapped[Optional[str]] = mapped_column(String(48))
+    reconciled_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    reconciled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    reconciliation_notes: Mapped[Optional[str]] = mapped_column(String(255))
     requested_by_user_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class PrintAttempt(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Durable per-attempt log for every print dispatch, hardware interruption, retry, or reconciliation."""
+
+    __tablename__ = "print_attempts"
+    __table_args__ = (
+        Index("ix_print_attempts_job_attempt", "print_job_id", "attempt_number"),
+        Index("ix_print_attempts_status_created", "status", "created_at"),
+    )
+
+    print_job_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("receipt_print_jobs.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    printer_device_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("printer_devices.id", ondelete="SET NULL"), index=True
+    )
+    attempt_number: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="printing")
+    delivery_stage: Mapped[str] = mapped_column(String(32), nullable=False, default="accepted")
+    completion_confirmed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    confirmation_source: Mapped[Optional[str]] = mapped_column(String(48))
+    failure_code: Mapped[Optional[str]] = mapped_column(String(48))
+    failure_reason: Mapped[Optional[str]] = mapped_column(String(255))
+    bytes_sent: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    segments_sent: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    metadata_json: Mapped[Optional[dict]] = mapped_column(JSON, default=dict)
 
 
 class ReceiptPrintHistory(Base, UUIDPrimaryKeyMixin, TimestampMixin):

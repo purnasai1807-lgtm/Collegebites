@@ -131,6 +131,7 @@ export interface OfflineOrderIntent {
   payload: Record<string, any>;
   createdAt: string;
   status: "pending" | "submitted" | "conflict";
+  attempts?: number;
   lastError?: string;
 }
 
@@ -143,11 +144,28 @@ export function saveOfflineOrderIntent(
     payload,
     createdAt: new Date().toISOString(),
     status: "pending",
+    attempts: 0,
   };
   if (typeof localStorage !== "undefined") {
     localStorage.setItem(`${ORDER_INTENT_PREFIX}${idempotencyKey}`, JSON.stringify(intent));
   }
   return intent;
+}
+
+export function updateOfflineOrderIntent(
+  idempotencyKey: string,
+  patch: Partial<Pick<OfflineOrderIntent, "status" | "attempts" | "lastError">>
+): void {
+  if (typeof localStorage === "undefined") return;
+  const key = `${ORDER_INTENT_PREFIX}${idempotencyKey}`;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    localStorage.setItem(key, JSON.stringify({ ...parsed, ...patch }));
+  } catch {
+    // Ignore malformed snapshot
+  }
 }
 
 export function listOfflineOrderIntents(): OfflineOrderIntent[] {
@@ -219,9 +237,13 @@ export async function executeOrQueueSafeMutation(opts: {
 }): Promise<{ queued: boolean; data?: any }> {
   assertQueueableMutation(opts.url, opts.data);
   const idemKey = createMutationIdempotencyKey("cb-sync");
-  const isOnline = typeof navigator === "undefined" ? true : navigator.onLine !== false;
+  const store = useOfflineStore.getState();
+  const canReachBackend =
+    store.connectivityMode === "LOCAL_NETWORK_ONLY"
+      ? true
+      : store.isOnline && (typeof navigator === "undefined" ? true : navigator.onLine !== false);
 
-  if (isOnline && useOfflineStore.getState().isOnline) {
+  if (canReachBackend) {
     try {
       const res = await api.request({
         method: opts.method,
@@ -262,10 +284,16 @@ export async function flushSyncQueue(queryClient?: QueryClient): Promise<void> {
   if (flushLock) return flushLock;
   flushLock = (async () => {
     const store = useOfflineStore.getState();
-    if (!store.isOnline || (typeof navigator !== "undefined" && navigator.onLine === false)) return;
+    const canSyncStaff =
+      store.connectivityMode === "LOCAL_NETWORK_ONLY" ||
+      (store.isOnline && (typeof navigator === "undefined" || navigator.onLine !== false));
+    if (!canSyncStaff) return;
 
     const pending = store.pendingQueue.filter((a) => a.status === "pending");
-    const orderIntents = listOfflineOrderIntents().filter((intent) => intent.status === "pending");
+    const orderIntents =
+      store.connectivityMode === "ONLINE"
+        ? listOfflineOrderIntents().filter((intent) => intent.status === "pending")
+        : [];
     if (pending.length === 0 && orderIntents.length === 0) return;
 
     store.setFlushing(true);
@@ -273,7 +301,13 @@ export async function flushSyncQueue(queryClient?: QueryClient): Promise<void> {
 
     try {
       for (const action of pending) {
-        if (typeof navigator !== "undefined" && navigator.onLine === false) {
+        const curState = useOfflineStore.getState();
+        if (
+          curState.connectivityMode === "COMPLETELY_OFFLINE" ||
+          (curState.connectivityMode !== "LOCAL_NETWORK_ONLY" &&
+            typeof navigator !== "undefined" &&
+            navigator.onLine === false)
+        ) {
           break;
         }
         try {
@@ -333,12 +367,14 @@ export async function flushSyncQueue(queryClient?: QueryClient): Promise<void> {
 
       for (const intent of orderIntents) {
         if (typeof navigator !== "undefined" && navigator.onLine === false) break;
+        const nextAttempts = (intent.attempts || 0) + 1;
         try {
           await api.post("/orders/checkout", intent.payload, {
             headers: { "X-Idempotency-Key": intent.idempotencyKey },
           });
           removeOfflineOrderIntent(intent.idempotencyKey);
           syncedCount += 1;
+          store.markSyncedNow();
           store.addRecoveryLog(
             "success",
             "Offline order intent submitted",
@@ -358,7 +394,18 @@ export async function flushSyncQueue(queryClient?: QueryClient): Promise<void> {
           if (status === 409) {
             removeOfflineOrderIntent(intent.idempotencyKey);
             store.addRecoveryLog("warn", "Order intent already existed", detail);
+          } else if (status === 400 || status === 422 || nextAttempts >= 5) {
+            updateOfflineOrderIntent(intent.idempotencyKey, {
+              status: "conflict",
+              attempts: nextAttempts,
+              lastError: detail,
+            });
+            store.addRecoveryLog("warn", "Order intent requires review", detail);
           } else {
+            updateOfflineOrderIntent(intent.idempotencyKey, {
+              attempts: nextAttempts,
+              lastError: detail,
+            });
             store.addRecoveryLog("error", "Order intent submission failed", detail);
           }
         }

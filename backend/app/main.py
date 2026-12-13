@@ -35,9 +35,36 @@ setup_logging()
 perf_logger = logging.getLogger("collegebites.perf")
 
 
+async def _background_print_recovery_loop(stop_event: asyncio.Event) -> None:
+    """Continuously recover stale printing jobs and retry eligible network print jobs with exponential backoff."""
+    interval = max(5, int(settings.PRINT_WORKER_INTERVAL_SECONDS))
+    while not stop_event.is_set():
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval)
+            break
+        except asyncio.TimeoutError:
+            pass
+        try:
+            def _tick() -> dict[str, int]:
+                from app.services.receipt_service import process_retryable_network_print_jobs
+
+                with SessionLocal() as worker_db:
+                    res = process_retryable_network_print_jobs(worker_db)
+                    worker_db.commit()
+                    return res
+
+            stats = await anyio.to_thread.run_sync(_tick)
+            if stats.get("completed") or stats.get("recovered_retry") or stats.get("marked_interrupted") or stats.get("marked_uncertain"):
+                perf_logger.info("Background print recovery worker processed: %s", stats)
+        except Exception as exc:
+            perf_logger.warning("Background print recovery worker tick failed: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ws_manager.set_loop(asyncio.get_running_loop())
+    print_worker_stop = asyncio.Event()
+    print_worker_task: asyncio.Task | None = None
     if not os.environ.get("PYTEST_CURRENT_TEST") and settings.ENVIRONMENT.lower() != "test":
         settings.validate_production_secrets()
         serverless = is_serverless_runtime()
@@ -65,13 +92,33 @@ async def lifespan(_app: FastAPI):
                         perf_logger.info("Startup automation recovery completed: %s", rec)
             except Exception as exc:
                 perf_logger.warning("Startup automation recovery skipped: %s", exc)
+            try:
+                from app.services.receipt_service import process_retryable_network_print_jobs
+
+                with SessionLocal() as print_db:
+                    prec = process_retryable_network_print_jobs(print_db)
+                    print_db.commit()
+                    if prec.get("completed") or prec.get("recovered_retry") or prec.get("marked_interrupted") or prec.get("marked_uncertain"):
+                        perf_logger.info("Startup print queue recovery completed: %s", prec)
+            except Exception as exc:
+                perf_logger.warning("Startup print queue recovery skipped: %s", exc)
+            print_worker_task = asyncio.create_task(_background_print_recovery_loop(print_worker_stop))
     try:
         limiter_tok = anyio.to_thread.current_default_thread_limiter()
         limiter_tok.total_tokens = max(40, int(settings.ANYIO_THREADPOOL_TOKENS))
     except Exception:
         pass
-    yield
-    dispose_engine()
+    try:
+        yield
+    finally:
+        print_worker_stop.set()
+        if print_worker_task is not None:
+            print_worker_task.cancel()
+            try:
+                await print_worker_task
+            except asyncio.CancelledError:
+                pass
+        dispose_engine()
 
 
 def create_app() -> FastAPI:

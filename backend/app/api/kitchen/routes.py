@@ -1,7 +1,7 @@
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -22,7 +22,7 @@ from app.models.menu import FoodItem
 from app.models.order import Order, OrderItem
 from app.schemas.operations import DelayReportRequest, ItemUnavailableRequest
 from app.schemas.order import OrderOut
-from app.services import kitchen_service
+from app.services import kitchen_service, offline_sync_service
 
 router = APIRouter(prefix="/kitchen", tags=["Kitchen Display System"])
 
@@ -133,42 +133,78 @@ def get_grouped_kitchen_items(
 @router.post("/orders/{order_id}/accept", response_model=OrderOut)
 def accept_order(
     order_id: UUID,
+    x_idempotency_key: Optional[str] = Header(default=None),
     principal: AuthenticatedPrincipal = Depends(require_roles(*KITCHEN_ROLES)),
     db: Session = Depends(get_db),
 ):
     _enforce_order_scope(db, principal, order_id)
-    return kitchen_service.accept_order(db, order_id, principal.user.id)
+    return offline_sync_service.record_idempotent_direct_mutation(
+        db,
+        authority_id=f"user:{principal.user.id}",
+        idempotency_key=x_idempotency_key,
+        record_type="kitchen_order_accept",
+        payload={"order_id": str(order_id)},
+        order_id=order_id,
+        executor=lambda: kitchen_service.accept_order(db, order_id, principal.user.id),
+    )
 
 
 @router.post("/orders/{order_id}/start-preparing", response_model=OrderOut)
 def start_preparing(
     order_id: UUID,
+    x_idempotency_key: Optional[str] = Header(default=None),
     principal: AuthenticatedPrincipal = Depends(require_roles(*KITCHEN_ROLES)),
     db: Session = Depends(get_db),
 ):
     _enforce_order_scope(db, principal, order_id)
-    return kitchen_service.start_preparing_order(db, order_id, principal.user.id)
+    return offline_sync_service.record_idempotent_direct_mutation(
+        db,
+        authority_id=f"user:{principal.user.id}",
+        idempotency_key=x_idempotency_key,
+        record_type="kitchen_order_start_prep",
+        payload={"order_id": str(order_id)},
+        order_id=order_id,
+        executor=lambda: kitchen_service.start_preparing_order(db, order_id, principal.user.id),
+    )
 
 
 @router.post("/orders/{order_id}/mark-ready", response_model=OrderOut)
 def mark_ready(
     order_id: UUID,
+    x_idempotency_key: Optional[str] = Header(default=None),
     principal: AuthenticatedPrincipal = Depends(require_roles(*KITCHEN_ROLES)),
     db: Session = Depends(get_db),
 ):
     _enforce_order_scope(db, principal, order_id)
-    return kitchen_service.mark_order_ready(db, order_id, principal.user.id)
+    return offline_sync_service.record_idempotent_direct_mutation(
+        db,
+        authority_id=f"user:{principal.user.id}",
+        idempotency_key=x_idempotency_key,
+        record_type="kitchen_order_mark_ready",
+        payload={"order_id": str(order_id)},
+        order_id=order_id,
+        executor=lambda: kitchen_service.mark_order_ready(db, order_id, principal.user.id),
+    )
 
 
 @router.post("/orders/{order_id}/report-delay", response_model=OrderOut)
 def report_delay(
     order_id: UUID,
     payload: DelayReportRequest,
+    x_idempotency_key: Optional[str] = Header(default=None),
     principal: AuthenticatedPrincipal = Depends(require_roles(*KITCHEN_ROLES)),
     db: Session = Depends(get_db),
 ):
     _enforce_order_scope(db, principal, order_id)
-    return kitchen_service.report_order_delay(db, order_id, payload, principal.user.id)
+    return offline_sync_service.record_idempotent_direct_mutation(
+        db,
+        authority_id=f"user:{principal.user.id}",
+        idempotency_key=x_idempotency_key,
+        record_type="kitchen_delay_report",
+        payload={"order_id": str(order_id), **payload.model_dump()},
+        order_id=order_id,
+        executor=lambda: kitchen_service.report_order_delay(db, order_id, payload, principal.user.id),
+    )
 
 
 @router.post("/items/{food_item_id}/unavailable")
@@ -226,17 +262,27 @@ class OrderItemPrepStatusIn(BaseModel):
 def set_order_priority(
     order_id: UUID,
     payload: OrderPriorityIn,
+    x_idempotency_key: Optional[str] = Header(default=None),
     principal: AuthenticatedPrincipal = Depends(require_roles(*KITCHEN_ROLES)),
     db: Session = Depends(get_db),
 ):
     _enforce_order_scope(db, principal, order_id)
-    return kitchen_service.toggle_order_priority(db, order_id, payload.is_priority, principal.user.id)
+    return offline_sync_service.record_idempotent_direct_mutation(
+        db,
+        authority_id=f"user:{principal.user.id}",
+        idempotency_key=x_idempotency_key,
+        record_type="kitchen_priority_toggle",
+        payload={"order_id": str(order_id), "is_priority": payload.is_priority},
+        order_id=order_id,
+        executor=lambda: kitchen_service.toggle_order_priority(db, order_id, payload.is_priority, principal.user.id),
+    )
 
 
 @router.post("/order-items/{order_item_id}/prep-status", response_model=OrderOut)
 def set_order_item_prep_status(
     order_item_id: UUID,
     payload: OrderItemPrepStatusIn,
+    x_idempotency_key: Optional[str] = Header(default=None),
     principal: AuthenticatedPrincipal = Depends(require_roles(*KITCHEN_ROLES)),
     db: Session = Depends(get_db),
 ):
@@ -244,7 +290,15 @@ def set_order_item_prep_status(
     if not oi:
         raise HTTPException(status_code=404, detail="Order item not found")
     _enforce_order_scope(db, principal, oi.order_id)
-    return kitchen_service.update_order_item_prep_status(db, order_item_id, payload.prep_status, principal.user.id)
+    return offline_sync_service.record_idempotent_direct_mutation(
+        db,
+        authority_id=f"user:{principal.user.id}",
+        idempotency_key=x_idempotency_key,
+        record_type="kitchen_item_prep_status",
+        payload={"order_item_id": str(order_item_id), "prep_status": payload.prep_status},
+        order_id=oi.order_id,
+        executor=lambda: kitchen_service.update_order_item_prep_status(db, order_item_id, payload.prep_status, principal.user.id),
+    )
 
 
 @router.post("/ingredients/{inventory_item_id}/unavailable")

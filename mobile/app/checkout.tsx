@@ -28,7 +28,10 @@ export default function CheckoutScreen() {
     scannedQrCode,
     saveGuestOrderToken,
     isOnline,
+    connectivityMode,
+    pendingOrderIntents,
     enqueueOrderIntent,
+    removeOrderIntent,
   } = useMobileStore();
 
   const { data: college } = useQuery<any>({
@@ -171,6 +174,48 @@ export default function CheckoutScreen() {
   return (
     <ScrollView style={styles.container} contentContainerStyle={{ gap: 12, paddingBottom: 40 }}>
       <Text style={styles.title}>Checkout • {cart.canteen_name}</Text>
+
+      {connectivityMode !== "ONLINE" && (
+        <View style={styles.warnBox}>
+          <Text style={{ color: "#991b1b", fontSize: 12, fontWeight: "700" }}>
+            {connectivityMode.replace(/_/g, " ")}: Online Razorpay payment requires internet. Submitting now saves an
+            idempotent offline order intent on this device — no payment or QR is confirmed until live verification.
+          </Text>
+        </View>
+      )}
+
+      {pendingOrderIntents.length > 0 && (
+        <View style={styles.box}>
+          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+            <Text style={styles.sub}>Pending Offline Order Intents ({pendingOrderIntents.length})</Text>
+            {connectivityMode === "ONLINE" && (
+              <Pressable
+                onPress={() => void ordersApi.syncPendingOrderIntents()}
+                style={[styles.slotPill, styles.slotActive]}
+              >
+                <Text style={{ color: "#fff", fontSize: 11, fontWeight: "800" }}>Sync Now</Text>
+              </Pressable>
+            )}
+          </View>
+          {pendingOrderIntents.map((intent) => (
+            <View
+              key={intent.idempotencyKey}
+              style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 11, fontWeight: "700", color: "#0f172a" }}>{intent.idempotencyKey}</Text>
+                <Text style={{ fontSize: 10, color: "#64748b" }}>
+                  Status: {intent.status}
+                  {intent.lastError ? ` • ${intent.lastError}` : ""}
+                </Text>
+              </View>
+              <Pressable onPress={() => removeOrderIntent(intent.idempotencyKey)}>
+                <Text style={{ color: "#dc2626", fontSize: 11, fontWeight: "700" }}>Dismiss</Text>
+              </Pressable>
+            </View>
+          ))}
+        </View>
+      )}
 
       {cart.validation_errors?.length > 0 && (
         <View style={styles.warnBox}>

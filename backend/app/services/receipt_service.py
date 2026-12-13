@@ -27,6 +27,7 @@ from app.integrations.printers.escpos import (
     build_escpos_receipt_bytes,
     build_escpos_receipt_segments,
     compute_escpos_checksum,
+    query_escpos_tcp_status,
     send_escpos_network_tcp,
     send_escpos_segments_tcp,
 )
@@ -37,6 +38,7 @@ from app.models.payment import (
     OrderQRCode,
     Payment,
     PickupToken,
+    PrintAttempt,
     PrinterDevice,
     Receipt,
     ReceiptPrintHistory,
@@ -48,6 +50,7 @@ from app.schemas.payment import (
     AgentJobFailRequest,
     AgentJobPauseRequest,
     AgentJobProgressRequest,
+    PrintAttemptOut,
     PrintJobOut,
     PrintReceiptRequest,
     PrinterDeviceCreateRequest,
@@ -422,7 +425,7 @@ def generate_receipt_pdf_bytes(
     draw_center(snap["college_name"].upper(), "Helvetica-Bold", 10 if paper_format == "a4" else 8, 4.3 * mm)
     draw_center(f"{snap['canteen_name']} ({snap.get('canteen_location', '')})", "Helvetica", base_font_sz, 4 * mm)
     if show_reprint:
-        draw_center(f"*** REPRINT #{max(1, snap.get('reprint_count', 1))} ***", "Helvetica-Bold", 9.5, 5 * mm, colors.red)
+        draw_center(f"*** DUPLICATE COPY / REPRINT #{max(1, snap.get('reprint_count', 1))} ***", "Helvetica-Bold", 9.5, 5 * mm, colors.red)
     draw_sep()
 
     draw_lr(f"ORDER NO: {snap['order_number']}", f"REC: {snap['receipt_number']}", "Helvetica-Bold", base_font_sz)
@@ -527,6 +530,7 @@ def get_escpos_payload(
         reprint_number=receipt.reprint_count,
         qr_override=kitchen_qr,
         qr_label="KITCHEN READY QR - SCAN WHEN PREPARED" if kitchen_qr else None,
+        is_kitchen_copy=(copy_type == "kitchen"),
     )
     return {
         "order_number": order.order_number,
@@ -536,6 +540,147 @@ def get_escpos_payload(
         "escpos_base64": base64.b64encode(raw_bytes).decode("ascii"),
         "byte_length": len(raw_bytes),
     }
+
+
+def _record_print_attempt(
+    db: Session,
+    job: ReceiptPrintJob,
+    *,
+    status: str,
+    delivery_stage: str,
+    completion_confirmed: bool = False,
+    confirmation_source: Optional[str] = None,
+    failure_code: Optional[str] = None,
+    failure_reason: Optional[str] = None,
+    bytes_sent: int = 0,
+    segments_sent: int = 0,
+    started_at: Optional[datetime] = None,
+    finished_at: Optional[datetime] = None,
+    metadata: Optional[dict[str, Any]] = None,
+) -> PrintAttempt:
+    now = datetime.now(timezone.utc)
+    max_num = db.scalar(select(func.max(PrintAttempt.attempt_number)).where(PrintAttempt.print_job_id == job.id)) or 0
+    attempt = PrintAttempt(
+        print_job_id=job.id,
+        printer_device_id=job.printer_device_id,
+        attempt_number=int(max_num) + 1,
+        status=status,
+        delivery_stage=delivery_stage,
+        completion_confirmed=completion_confirmed,
+        confirmation_source=confirmation_source,
+        failure_code=failure_code,
+        failure_reason=failure_reason[:255] if failure_reason else None,
+        bytes_sent=bytes_sent,
+        segments_sent=segments_sent,
+        started_at=started_at or now,
+        finished_at=finished_at,
+        metadata_json=metadata or {},
+    )
+    db.add(attempt)
+    db.flush()
+    return attempt
+
+
+def _apply_tcp_segment_result(
+    db: Session,
+    job: ReceiptPrintJob,
+    receipt: Receipt,
+    tcp_res: dict[str, Any],
+    *,
+    total_segments: int,
+    total_bytes: int,
+    now: datetime,
+    printer: Optional[PrinterDevice] = None,
+    actor_user_id: Optional[UUID] = None,
+    actor_label: Optional[str] = None,
+    started_at: Optional[datetime] = None,
+) -> None:
+    res_status = str(tcp_res.get("status", "completed"))
+    job.last_printed_segment_index = int(tcp_res.get("printed_segment_index", total_segments))
+    job.last_printed_byte_offset = int(tcp_res.get("printed_byte_offset", total_bytes))
+    delivery_stage = str(tcp_res.get("delivery_stage") or ("confirmed" if res_status == "completed" else "uncertain"))
+    confirmed = bool(tcp_res.get("completion_confirmed", False))
+    conf_source = tcp_res.get("confirmation_source")
+    failure_code = tcp_res.get("failure_code")
+    hw_flags = tcp_res.get("hardware_flags")
+
+    if res_status == "paused":
+        job.status = "paused"
+        job.delivery_stage = delivery_stage
+        job.completion_confirmed = False
+        job.failure_code = failure_code or "out_of_paper"
+        job.paused_reason = str(tcp_res.get("paused_reason") or "out_of_paper")[:255]
+        job.paused_at = now
+        job.error_message = f"Paused: {job.paused_reason}"[:255]
+        if printer:
+            printer.paper_status = str(tcp_res.get("paper_status") or "out_of_paper")
+            printer.is_online = False
+            printer.status = "paused"
+            printer.current_job_id = job.id
+            if hw_flags:
+                printer.hardware_flags = hw_flags
+            printer.last_error = job.error_message
+    elif res_status in ("interrupted", "outcome_unknown"):
+        is_uncertain = bool(tcp_res.get("outcome_unknown")) or res_status == "outcome_unknown"
+        job.status = "outcome_unknown" if is_uncertain else "interrupted"
+        job.delivery_stage = "uncertain"
+        job.completion_confirmed = False
+        job.failure_code = failure_code or ("outcome_unknown" if is_uncertain else "partial_print")
+        job.paused_reason = str(tcp_res.get("paused_reason") or "Printing interrupted")[:255]
+        job.paused_at = now
+        job.error_message = job.paused_reason
+        job.next_retry_at = None if is_uncertain else now + timedelta(seconds=min(300, 15 * (2 ** min(job.retry_count, 4))))
+        if printer:
+            printer.is_online = False
+            printer.status = "error"
+            if hw_flags:
+                printer.hardware_flags = hw_flags
+            printer.last_error = job.error_message
+    else:
+        job.status = "completed"
+        job.delivery_stage = delivery_stage
+        job.completion_confirmed = confirmed
+        job.confirmation_source = conf_source
+        job.failure_code = None
+        job.paused_reason = None
+        job.error_message = None
+        job.completed_at = now
+        if printer:
+            printer.is_connected = True
+            printer.is_online = True
+            printer.status = "online"
+            printer.current_job_id = None
+            printer.last_successful_print_at = now
+            printer.last_error = None
+        db.add(
+            ReceiptPrintHistory(
+                receipt_id=receipt.id,
+                print_job_id=job.id,
+                printed_by_user_id=actor_user_id,
+                printed_by_label=actor_label or job.printer_name or "Auto Thermal Printer",
+                printer_target=job.printer_target,
+                is_reprint=job.is_reprint,
+                reprint_number=receipt.reprint_count if job.is_reprint else 0,
+                status="completed",
+                printed_at=now,
+            )
+        )
+
+    _record_print_attempt(
+        db,
+        job,
+        status=job.status,
+        delivery_stage=job.delivery_stage,
+        completion_confirmed=job.completion_confirmed,
+        confirmation_source=job.confirmation_source,
+        failure_code=job.failure_code,
+        failure_reason=job.error_message or job.paused_reason,
+        bytes_sent=job.last_printed_byte_offset,
+        segments_sent=job.last_printed_segment_index,
+        started_at=started_at or now,
+        finished_at=now,
+        metadata={"hardware_flags": hw_flags} if hw_flags else None,
+    )
 
 
 def ensure_customer_receipt_print_job(
@@ -548,55 +693,154 @@ def ensure_customer_receipt_print_job(
 ) -> ReceiptPrintJob:
     """
     Idempotently create the customer receipt print job immediately after payment verification.
-    Never increments `reprint_count`; network printer unreachable errors are recorded on the job
-    without rolling back the verified payment.
+    Routes automatically to any configured counter thermal printer (`department='counter'`)
+    or falls back cleanly to network ESC/POS / digital receipt without blocking order confirmation.
     """
+    if (
+        order.payment_status != "CONFIRMED"
+        or (payment is not None and payment.status != "CONFIRMED")
+        or order.status in ("CREATED", "PAYMENT_PENDING", "PAYMENT_FAILED", "CANCELLED", "REJECTED")
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Automatic customer receipt printing requires verified payment confirmation",
+        )
+
+    idem_key = f"customer_receipt:{order.id}:{payment.id if payment else receipt.id}"
     existing_job = db.scalar(
         select(ReceiptPrintJob).where(
-            ReceiptPrintJob.order_id == order.id,
-            ReceiptPrintJob.job_type == "customer_receipt",
-            ReceiptPrintJob.is_reprint.is_(False),
+            (ReceiptPrintJob.idempotency_key == idem_key)
+            | (
+                (ReceiptPrintJob.order_id == order.id)
+                & (ReceiptPrintJob.job_type == "customer_receipt")
+                & (ReceiptPrintJob.is_reprint.is_(False))
+            )
         )
     )
     if existing_job:
         return existing_job
 
-    segments = build_escpos_receipt_segments(receipt.receipt_snapshot, paper_width="80mm", is_reprint=False, reprint_number=0)
+    printer = _select_printer_for_department(db, order.canteen_id, order.counter_id, "counter")
+    paper_width = printer.paper_width if printer else "80mm"
+    segments = build_escpos_receipt_segments(
+        receipt.receipt_snapshot,
+        paper_width=paper_width,
+        is_reprint=False,
+        reprint_number=0,
+        is_kitchen_copy=False,
+    )
     raw_bytes = b"".join(s["bytes"] for s in segments)
     checksum = compute_escpos_checksum(raw_bytes)
-    target = "network_escpos" if settings.NETWORK_PRINTER_ENABLED else "browser"
+    resume_mode = (
+        "exact_offset"
+        if (printer is None or printer.supports_resume_offset)
+        else "controlled_reprint_continuation"
+    )
+
+    use_direct_tcp = bool(
+        _allow_direct_lan_tcp()
+        and (
+            (printer and printer.connection_type == "network_escpos" and printer.network_host)
+            or (not printer and settings.NETWORK_PRINTER_ENABLED and settings.DEFAULT_PRINTER_IP)
+        )
+    )
+    if use_direct_tcp:
+        target = "network_escpos"
+    elif printer:
+        target = "local_agent_escpos"
+    else:
+        target = "browser"
+
+    host = (printer.network_host if printer else None) or (settings.DEFAULT_PRINTER_IP if use_direct_tcp else None)
+    port = (printer.network_port if printer else None) or (settings.DEFAULT_PRINTER_PORT if use_direct_tcp else None)
+
     job = ReceiptPrintJob(
         receipt_id=receipt.id,
         order_id=order.id,
         canteen_id=order.canteen_id,
         payment_id=payment.id if payment else None,
+        printer_device_id=printer.id if printer else None,
         job_type="customer_receipt",
-        idempotency_key=f"customer_receipt:{order.id}:{payment.id if payment else receipt.id}",
+        idempotency_key=idem_key,
         printer_target=target,
-        printer_name="Counter Receipt Printer" if settings.NETWORK_PRINTER_ENABLED else "Digital Customer Receipt",
-        paper_width="80mm",
-        network_host=settings.DEFAULT_PRINTER_IP if settings.NETWORK_PRINTER_ENABLED else None,
-        network_port=settings.DEFAULT_PRINTER_PORT if settings.NETWORK_PRINTER_ENABLED else None,
+        printer_name=(
+            printer.device_name
+            if printer
+            else ("Counter Receipt Printer" if use_direct_tcp else "Digital Customer Receipt")
+        ),
+        paper_width=paper_width,
+        network_host=host,
+        network_port=port,
         is_reprint=False,
         status="queued",
+        delivery_stage="queued",
+        completion_confirmed=False,
+        max_retries=10,
         payload_checksum=checksum,
         total_bytes=len(raw_bytes),
         total_segments=len(segments),
+        resume_mode=resume_mode,
         requested_by_user_id=actor_user_id,
     )
     db.add(job)
     db.flush()
 
-    if _allow_direct_lan_tcp() and settings.NETWORK_PRINTER_ENABLED and settings.DEFAULT_PRINTER_IP:
+    now = datetime.now(timezone.utc)
+    if use_direct_tcp and host:
+        job.started_at = now
         try:
-            send_escpos_network_tcp(settings.DEFAULT_PRINTER_IP, settings.DEFAULT_PRINTER_PORT, raw_bytes)
-            job.status = "completed"
-            job.last_printed_segment_index = len(segments)
-            job.last_printed_byte_offset = len(raw_bytes)
-            job.completed_at = datetime.now(timezone.utc)
+            tcp_res = send_escpos_segments_tcp(
+                host, port or 9100, segments, start_segment_index=0, timeout_seconds=1.2
+            )
+            _apply_tcp_segment_result(
+                db,
+                job,
+                receipt,
+                tcp_res,
+                total_segments=len(segments),
+                total_bytes=len(raw_bytes),
+                now=now,
+                printer=printer,
+                actor_user_id=actor_user_id,
+                actor_label=job.printer_name or "Auto Counter Printer",
+                started_at=now,
+            )
         except Exception as exc:
             job.status = "failed"
+            job.delivery_stage = "queued"
+            job.failure_code = "communication_failure"
             job.error_message = f"Auto customer receipt print failed: {str(exc)[:200]}"
+            job.next_retry_at = now + timedelta(seconds=15)
+            if printer:
+                printer.is_online = False
+                printer.status = "offline"
+                printer.last_error = job.error_message
+            _record_print_attempt(
+                db,
+                job,
+                status="failed",
+                delivery_stage="queued",
+                completion_confirmed=False,
+                failure_code="communication_failure",
+                failure_reason=job.error_message,
+                started_at=now,
+                finished_at=now,
+            )
+
+    record_audit_log(
+        db,
+        action="customer.receipt_auto_queued",
+        entity_type="receipt",
+        entity_id=receipt.receipt_number,
+        actor_user_id=actor_user_id,
+        details={
+            "order_number": order.order_number,
+            "print_job_id": str(job.id),
+            "status": job.status,
+            "printer_target": target,
+            "payload_checksum": checksum,
+        },
+    )
     return job
 
 
@@ -840,6 +1084,7 @@ def trigger_print_job(
         reprint_number=receipt.reprint_count,
         qr_override=kitchen_qr,
         qr_label="KITCHEN READY QR - SCAN WHEN PREPARED" if kitchen_qr else None,
+        is_kitchen_copy=(job_type == "kitchen_receipt"),
     )
     raw_bytes = b"".join(s["bytes"] for s in segments)
     job = ReceiptPrintJob(
@@ -925,11 +1170,13 @@ def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
     return dt.astimezone(timezone.utc)
 
 
-def _select_kitchen_printer_for_order(db: Session, canteen_id: UUID, counter_id: Optional[UUID]) -> Optional[PrinterDevice]:
+def _select_printer_for_department(
+    db: Session, canteen_id: UUID, counter_id: Optional[UUID], department: str
+) -> Optional[PrinterDevice]:
     printers = list(
         db.scalars(
             select(PrinterDevice)
-            .where(PrinterDevice.canteen_id == canteen_id, PrinterDevice.department == "kitchen")
+            .where(PrinterDevice.canteen_id == canteen_id, PrinterDevice.department == department)
             .order_by(PrinterDevice.is_online.desc(), PrinterDevice.is_connected.desc(), PrinterDevice.created_at.asc())
         ).all()
     )
@@ -942,6 +1189,10 @@ def _select_kitchen_printer_for_order(db: Session, canteen_id: UUID, counter_id:
     return printers[0]
 
 
+def _select_kitchen_printer_for_order(db: Session, canteen_id: UUID, counter_id: Optional[UUID]) -> Optional[PrinterDevice]:
+    return _select_printer_for_department(db, canteen_id, counter_id, "kitchen")
+
+
 def ensure_kitchen_receipt_print_job(
     db: Session,
     order: Order,
@@ -952,7 +1203,8 @@ def ensure_kitchen_receipt_print_job(
 ) -> ReceiptPrintJob:
     """
     Create ONE unique automatic kitchen thermal print job strictly after payment confirmation,
-    using the EXACT SAME canonical `receipt.receipt_snapshot` (including original customer QR code).
+    using the canonical `receipt.receipt_snapshot` with Kitchen Ready QR (`CBK.`) and without
+    exposing private customer mobile/payment details.
     Never triggers for unpaid/pending/failed/cancelled orders and never duplicates across retries/webhooks.
     """
     if (
@@ -989,6 +1241,7 @@ def ensure_kitchen_receipt_print_job(
         reprint_number=0,
         qr_override=kitchen_qr,
         qr_label="KITCHEN READY QR - SCAN WHEN PREPARED" if kitchen_qr else None,
+        is_kitchen_copy=True,
     )
     raw_bytes = b"".join(s["bytes"] for s in segments)
     checksum = compute_escpos_checksum(raw_bytes)
@@ -1024,6 +1277,8 @@ def ensure_kitchen_receipt_print_job(
         network_port=port,
         is_reprint=False,
         status="pending",
+        delivery_stage="queued",
+        completion_confirmed=False,
         max_retries=10,
         payload_checksum=checksum,
         total_bytes=len(raw_bytes),
@@ -1040,48 +1295,44 @@ def ensure_kitchen_receipt_print_job(
     if use_direct_tcp and host:
         job.started_at = now
         try:
-            tcp_res = send_escpos_segments_tcp(host, port or 9100, segments, start_segment_index=0)
-            job.last_printed_segment_index = int(tcp_res.get("printed_segment_index", len(segments)))
-            job.last_printed_byte_offset = int(tcp_res.get("printed_byte_offset", len(raw_bytes)))
-            if tcp_res.get("status") == "paused":
-                job.status = "paused"
-                job.paused_reason = tcp_res.get("paused_reason", "out_of_paper")
-                job.paused_at = now
-                if printer:
-                    printer.paper_status = "out_of_paper"
-                    printer.is_online = False
-                    printer.status = "paused"
-                    printer.current_job_id = job.id
-            else:
-                job.status = "completed"
-                job.completed_at = now
-                if printer:
-                    printer.is_connected = True
-                    printer.is_online = True
-                    printer.status = "online"
-                    printer.current_job_id = None
-                db.add(
-                    ReceiptPrintHistory(
-                        receipt_id=receipt.id,
-                        print_job_id=job.id,
-                        printed_by_user_id=actor_user_id,
-                        printed_by_label=job.printer_name or "Auto Kitchen Printer",
-                        printer_target=target,
-                        is_reprint=False,
-                        reprint_number=0,
-                        status="completed",
-                        printed_at=now,
-                    )
-                )
+            tcp_res = send_escpos_segments_tcp(
+                host, port or 9100, segments, start_segment_index=0, timeout_seconds=1.2
+            )
+            _apply_tcp_segment_result(
+                db,
+                job,
+                receipt,
+                tcp_res,
+                total_segments=len(segments),
+                total_bytes=len(raw_bytes),
+                now=now,
+                printer=printer,
+                actor_user_id=actor_user_id,
+                actor_label=job.printer_name or "Auto Kitchen Printer",
+                started_at=now,
+            )
         except Exception as exc:
             # Keep safely retryable so paid receipt is never lost on offline printer
             job.status = "failed"
+            job.delivery_stage = "queued"
+            job.failure_code = "communication_failure"
             job.error_message = f"Kitchen thermal printer unreachable at {host}:{port or 9100} ({str(exc)[:140]})"
             job.next_retry_at = now + timedelta(seconds=15)
             if printer:
                 printer.is_online = False
                 printer.status = "offline"
                 printer.last_error = job.error_message
+            _record_print_attempt(
+                db,
+                job,
+                status="failed",
+                delivery_stage="queued",
+                completion_confirmed=False,
+                failure_code="communication_failure",
+                failure_reason=job.error_message,
+                started_at=now,
+                finished_at=now,
+            )
 
     record_audit_log(
         db,
@@ -1121,7 +1372,7 @@ def serialize_print_jobs_batch(db: Session, jobs: list[ReceiptPrintJob]) -> list
                 printer_device_id=j.printer_device_id,
                 order_number=o.order_number if o else snap.get("order_number"),
                 pickup_token_code=(r.pickup_token_code if r else None) or snap.get("pickup_token"),
-                customer_name=snap.get("customer_name"),
+                customer_name=snap.get("customer_name") if j.job_type == "customer_receipt" else None,
                 total_amount=str(o.total_amount) if o else snap.get("total_paid"),
                 job_type=j.job_type,
                 idempotency_key=j.idempotency_key,
@@ -1145,6 +1396,13 @@ def serialize_print_jobs_batch(db: Session, jobs: list[ReceiptPrintJob]) -> list
                 next_retry_at=j.next_retry_at,
                 claimed_by_agent=j.claimed_by_agent,
                 error_message=j.error_message,
+                delivery_stage=j.delivery_stage or "queued",
+                completion_confirmed=bool(j.completion_confirmed),
+                confirmation_source=j.confirmation_source,
+                failure_code=j.failure_code,
+                reconciled_by_user_id=j.reconciled_by_user_id,
+                reconciled_at=j.reconciled_at,
+                reconciliation_notes=j.reconciliation_notes,
                 created_at=j.created_at,
             )
         )
@@ -1246,14 +1504,15 @@ def reassign_print_job(
     job = db.get(ReceiptPrintJob, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Print job not found")
-    if job.status not in ("pending", "queued", "failed", "paused", "printer_offline", "outcome_unknown"):
+    if job.status not in ("pending", "queued", "failed", "paused", "interrupted", "retry_pending", "printer_offline", "outcome_unknown"):
         raise HTTPException(status_code=409, detail="Only incomplete print jobs can be reassigned")
 
     printer = db.get(PrinterDevice, printer_device_id)
     if not printer or printer.canteen_id != job.canteen_id:
         raise HTTPException(status_code=404, detail="Printer not found for this canteen")
-    if printer.department != "kitchen":
-        raise HTTPException(status_code=400, detail="Print job reassignment requires a kitchen printer")
+    expected_dept = "counter" if job.job_type == "customer_receipt" else "kitchen"
+    if printer.department != expected_dept:
+        raise HTTPException(status_code=400, detail=f"Print job reassignment requires a {expected_dept} printer")
 
     now = datetime.now(timezone.utc)
     job.printer_device_id = printer.id
@@ -1334,27 +1593,38 @@ def _serialize_printer_device(db: Session, printer: PrinterDevice) -> PrinterDev
         current_job_id=printer.current_job_id,
         current_order_number=current_order_no,
         last_heartbeat_at=printer.last_heartbeat_at,
+        last_successful_print_at=printer.last_successful_print_at,
+        hardware_flags=printer.hardware_flags or {},
         last_error=printer.last_error,
         created_at=printer.created_at,
         updated_at=printer.updated_at,
     )
 
 
+def _job_types_for_department(department: str) -> tuple[str, ...]:
+    if department == "counter":
+        return ("customer_receipt",)
+    return ("kitchen_receipt", "kot")
+
+
 def _auto_restore_jobs_when_printer_ready(db: Session, printer: PrinterDevice, now: datetime) -> int:
-    """When paper is reloaded or printer comes back online, auto-unlock paused/retryable kitchen jobs."""
+    """When paper is reloaded or printer comes back online, auto-unlock paused/interrupted/retryable jobs for this printer."""
     if not (printer.is_connected and printer.is_online and printer.paper_status in ("available", "low")):
         return 0
     restored = 0
-    paused_jobs = db.scalars(
+    allowed_types = _job_types_for_department(printer.department)
+    recoverable_jobs = db.scalars(
         select(ReceiptPrintJob).where(
             ReceiptPrintJob.canteen_id == printer.canteen_id,
-            ReceiptPrintJob.job_type == "kitchen_receipt",
-            ReceiptPrintJob.status == "paused",
+            ReceiptPrintJob.job_type.in_(allowed_types),
+            ReceiptPrintJob.status.in_(("paused", "interrupted", "retry_pending")),
+            (ReceiptPrintJob.printer_device_id == printer.id) | (ReceiptPrintJob.printer_device_id.is_(None)),
         )
     ).all()
-    for job in paused_jobs:
+    for job in recoverable_jobs:
         job.status = "pending"
         job.paused_reason = None
+        job.failure_code = None
         job.next_retry_at = now
         job.error_message = None
         restored += 1
@@ -1362,9 +1632,10 @@ def _auto_restore_jobs_when_printer_ready(db: Session, printer: PrinterDevice, n
     failed_jobs = db.scalars(
         select(ReceiptPrintJob).where(
             ReceiptPrintJob.canteen_id == printer.canteen_id,
-            ReceiptPrintJob.job_type == "kitchen_receipt",
+            ReceiptPrintJob.job_type.in_(allowed_types),
             ReceiptPrintJob.status == "failed",
             ReceiptPrintJob.retry_count < ReceiptPrintJob.max_retries,
+            (ReceiptPrintJob.printer_device_id == printer.id) | (ReceiptPrintJob.printer_device_id.is_(None)),
         )
     ).all()
     for job in failed_jobs:
@@ -1384,6 +1655,8 @@ def process_agent_heartbeat(db: Session, printer: PrinterDevice, payload: AgentH
         printer.supports_resume_offset = payload.supports_resume_offset
     if payload.current_job_id is not None:
         printer.current_job_id = payload.current_job_id
+    if payload.hardware_flags is not None:
+        printer.hardware_flags = payload.hardware_flags
     printer.last_heartbeat_at = now
     printer.last_error = payload.last_error
 
@@ -1416,7 +1689,8 @@ def _build_agent_job_payload(db: Session, printer: PrinterDevice, job: ReceiptPr
 
     paper_width = printer.paper_width or job.paper_width or "80mm"
     reprint_num = receipt.reprint_count if job.is_reprint else 0
-    kitchen_qr = _get_kitchen_qr_payload_for_order(db, order.id) if job.job_type in ("kitchen_receipt", "kot") else None
+    is_kitchen = job.job_type in ("kitchen_receipt", "kot")
+    kitchen_qr = _get_kitchen_qr_payload_for_order(db, order.id) if is_kitchen else None
     if job.job_type == "kot":
         kot_data = get_kitchen_ticket_escpos_payload(db, str(order.id), paper_width="80mm" if paper_width == "a4" else paper_width)
         kot_raw = base64.b64decode(kot_data["escpos_base64"])
@@ -1439,6 +1713,7 @@ def _build_agent_job_payload(db: Session, printer: PrinterDevice, job: ReceiptPr
             reprint_number=reprint_num,
             qr_override=kitchen_qr,
             qr_label="KITCHEN READY QR - SCAN WHEN PREPARED" if kitchen_qr else None,
+            is_kitchen_copy=is_kitchen,
         )
     raw_bytes = b"".join(s["bytes"] for s in segments)
     checksum = compute_escpos_checksum(raw_bytes)
@@ -1456,11 +1731,14 @@ def _build_agent_job_payload(db: Session, printer: PrinterDevice, job: ReceiptPr
         resume_byte = 0
         effective_mode = "controlled_reprint_continuation" if job.last_printed_segment_index > 0 else "exact_offset"
 
-    # Never leak Customer Pickup QR into kitchen print agent payloads
+    # Never leak Customer Pickup QR or private contact/payment refs into kitchen print agent payloads
     agent_snapshot = dict(receipt.receipt_snapshot)
-    if kitchen_qr:
-        agent_snapshot["qr_payload"] = kitchen_qr
-        agent_snapshot["qr_type"] = "kitchen_ready"
+    if is_kitchen:
+        agent_snapshot.pop("customer_mobile_masked", None)
+        agent_snapshot.pop("payment_reference", None)
+        if kitchen_qr:
+            agent_snapshot["qr_payload"] = kitchen_qr
+            agent_snapshot["qr_type"] = "kitchen_ready"
 
     return {
         "job": serialize_print_job(db, job).model_dump(mode="json"),
@@ -1488,6 +1766,7 @@ def _build_agent_job_payload(db: Session, printer: PrinterDevice, job: ReceiptPr
 
 
 def claim_next_kitchen_print_job(db: Session, printer: PrinterDevice) -> dict[str, Any]:
+    """Claim the next eligible print job matching this printer's department (`kitchen` or `counter`) in FIFO order."""
     now = datetime.now(timezone.utc)
     printer.last_heartbeat_at = now
     if not (printer.is_connected and printer.is_online):
@@ -1498,25 +1777,35 @@ def claim_next_kitchen_print_job(db: Session, printer: PrinterDevice) -> dict[st
         return {"claimed": False, "reason": "out_of_paper"}
 
     stale_cutoff = now - timedelta(seconds=120)
+    allowed_types = _job_types_for_department(printer.department)
     candidates = list(
         db.scalars(
             select(ReceiptPrintJob)
             .where(
                 ReceiptPrintJob.canteen_id == printer.canteen_id,
-                ReceiptPrintJob.job_type.in_(("kitchen_receipt", "kot")),
-                ReceiptPrintJob.status.in_(("pending", "queued", "failed", "printing")),
+                ReceiptPrintJob.job_type.in_(allowed_types),
+                ReceiptPrintJob.status.in_(("pending", "queued", "failed", "interrupted", "retry_pending", "printing")),
+                (ReceiptPrintJob.printer_device_id == printer.id) | (ReceiptPrintJob.printer_device_id.is_(None)),
             )
             .order_by(ReceiptPrintJob.created_at.asc())
             .with_for_update()
-            .limit(20)
+            .limit(30)
         ).all()
     )
 
     chosen: Optional[ReceiptPrintJob] = None
     for cand in candidates:
         if cand.status in ("pending", "queued"):
-            chosen = cand
-            break
+            nra = _as_utc(cand.next_retry_at)
+            if nra is None or nra <= now:
+                chosen = cand
+                break
+        if cand.status in ("interrupted", "retry_pending"):
+            nra = _as_utc(cand.next_retry_at)
+            if nra is None or nra <= now:
+                cand.retry_count += 1
+                chosen = cand
+                break
         if cand.status == "printing":
             started = _as_utc(cand.started_at)
             if started and started <= stale_cutoff:
@@ -1537,19 +1826,36 @@ def claim_next_kitchen_print_job(db: Session, printer: PrinterDevice) -> dict[st
     ord_row = db.get(Order, chosen.order_id)
     if not ord_row or ord_row.payment_status != "CONFIRMED":
         chosen.status = "failed"
-        chosen.error_message = "Blocked unpaid order from kitchen print dispatch"
+        chosen.failure_code = "unpaid_blocked"
+        chosen.error_message = "Blocked unpaid order from print dispatch"
         db.commit()
         return {"claimed": False, "reason": "unpaid_blocked"}
 
     chosen.status = "printing"
+    chosen.delivery_stage = "accepted"
     chosen.started_at = now
     chosen.claimed_by_agent = printer.agent_id
     chosen.printer_device_id = printer.id
     chosen.error_message = None
+    chosen.failure_code = None
     printer.current_job_id = chosen.id
     payload = _build_agent_job_payload(db, printer, chosen)
+    _record_print_attempt(
+        db,
+        chosen,
+        status="printing",
+        delivery_stage="accepted",
+        completion_confirmed=False,
+        bytes_sent=chosen.last_printed_byte_offset,
+        segments_sent=chosen.last_printed_segment_index,
+        started_at=now,
+        metadata={"agent_id": printer.agent_id, "resume_from_segment": payload["resume_from_segment_index"]},
+    )
     db.commit()
     return {"claimed": True, **payload}
+
+
+claim_next_print_job = claim_next_kitchen_print_job
 
 
 def checkpoint_agent_job_progress(
@@ -1560,6 +1866,8 @@ def checkpoint_agent_job_progress(
         raise HTTPException(status_code=404, detail="Print job not found")
     job.last_printed_segment_index = max(job.last_printed_segment_index, payload.printed_segment_index)
     job.last_printed_byte_offset = max(job.last_printed_byte_offset, payload.printed_byte_offset)
+    if job.last_printed_byte_offset > 0 and job.delivery_stage in ("queued", "accepted"):
+        job.delivery_stage = "transmitted"
     if not payload.supports_resume_offset:
         job.resume_mode = "controlled_reprint_continuation"
     db.commit()
@@ -1576,11 +1884,14 @@ def pause_agent_job(db: Session, printer: PrinterDevice, job_id: UUID, payload: 
     job.status = "paused"
     job.paused_reason = payload.reason
     job.paused_at = now
+    job.failure_code = payload.failure_code or ("out_of_paper" if payload.paper_status == "out_of_paper" else "printer_paused")
     job.last_printed_segment_index = max(job.last_printed_segment_index, payload.printed_segment_index)
     job.last_printed_byte_offset = max(job.last_printed_byte_offset, payload.printed_byte_offset)
+    job.delivery_stage = "transmitted" if job.last_printed_byte_offset > 0 else "accepted"
+    job.completion_confirmed = False
     if not payload.supports_resume_offset:
         job.resume_mode = "controlled_reprint_continuation"
-    job.error_message = f"Paused: {payload.reason}"
+    job.error_message = f"Paused: {payload.reason}"[:255]
 
     printer.is_connected = payload.is_connected
     printer.is_online = payload.is_online
@@ -1589,7 +1900,23 @@ def pause_agent_job(db: Session, printer: PrinterDevice, job_id: UUID, payload: 
     printer.current_job_id = job.id
     printer.last_heartbeat_at = now
     printer.last_error = job.error_message
+    if payload.hardware_flags is not None:
+        printer.hardware_flags = payload.hardware_flags
 
+    _record_print_attempt(
+        db,
+        job,
+        status="paused",
+        delivery_stage=job.delivery_stage,
+        completion_confirmed=False,
+        failure_code=job.failure_code,
+        failure_reason=payload.reason,
+        bytes_sent=job.last_printed_byte_offset,
+        segments_sent=job.last_printed_segment_index,
+        started_at=job.started_at or now,
+        finished_at=now,
+        metadata={"paper_status": payload.paper_status, "hardware_flags": payload.hardware_flags or {}},
+    )
     record_audit_log(
         db,
         action="kitchen.print_paused",
@@ -1597,11 +1924,28 @@ def pause_agent_job(db: Session, printer: PrinterDevice, job_id: UUID, payload: 
         entity_id=str(job.id),
         details={
             "reason": payload.reason,
+            "failure_code": job.failure_code,
             "printed_segment_index": job.last_printed_segment_index,
             "printed_byte_offset": job.last_printed_byte_offset,
             "resume_mode": job.resume_mode,
         },
     )
+    try:
+        from app.services.notification_service import create_role_notifications
+
+        create_role_notifications(
+            db,
+            roles=["kitchen_staff", "canteen_manager", "cashier"],
+            canteen_id=job.canteen_id,
+            event_type="printer_alert",
+            category="operations",
+            priority="high",
+            title=f"Printer Attention Required • {printer.device_name}",
+            message=f"{payload.reason}. Receipt job preserved at segment {job.last_printed_segment_index}/{job.total_segments} and will resume automatically once resolved.",
+            event_id_base=f"printer_pause:{job.id}:{job.failure_code}",
+        )
+    except Exception:
+        pass
     db.commit()
     db.refresh(job)
     return serialize_print_job(db, job)
@@ -1615,6 +1959,10 @@ def complete_agent_job(db: Session, printer: PrinterDevice, job_id: UUID, payloa
     receipt = db.get(Receipt, job.receipt_id)
 
     job.status = "completed"
+    job.delivery_stage = payload.delivery_stage
+    job.completion_confirmed = bool(payload.completion_confirmed)
+    job.confirmation_source = payload.confirmation_source
+    job.failure_code = None
     job.completed_at = now
     job.paused_reason = None
     job.error_message = None
@@ -1630,7 +1978,21 @@ def complete_agent_job(db: Session, printer: PrinterDevice, job_id: UUID, payloa
     printer.is_online = True
     printer.is_connected = True
     printer.last_heartbeat_at = now
+    printer.last_successful_print_at = now
     printer.last_error = None
+
+    _record_print_attempt(
+        db,
+        job,
+        status="completed",
+        delivery_stage=job.delivery_stage,
+        completion_confirmed=job.completion_confirmed,
+        confirmation_source=job.confirmation_source,
+        bytes_sent=job.last_printed_byte_offset,
+        segments_sent=job.last_printed_segment_index,
+        started_at=job.started_at or now,
+        finished_at=now,
+    )
 
     if receipt:
         db.add(
@@ -1660,50 +2022,217 @@ def fail_agent_job(db: Session, printer: PrinterDevice, job_id: UUID, payload: A
     job.last_printed_segment_index = max(job.last_printed_segment_index, payload.printed_segment_index)
     job.last_printed_byte_offset = max(job.last_printed_byte_offset, payload.printed_byte_offset)
     job.error_message = payload.error_message[:255]
+    job.completion_confirmed = False
+    backoff_seconds = min(300, payload.retry_delay_seconds * (2 ** min(job.retry_count, 4)))
 
     if payload.outcome_unknown:
         # The job may have reached the printer before the agent lost confirmation.
         # Never resend it automatically from this state; require staff verification
         # or an explicitly authorized controlled reprint.
         job.status = "outcome_unknown"
+        job.delivery_stage = "uncertain"
+        job.failure_code = payload.failure_code or "outcome_unknown"
         job.next_retry_at = None
         printer.status = "error"
+    elif payload.interrupted:
+        job.status = "interrupted"
+        job.delivery_stage = "uncertain" if job.last_printed_byte_offset > 0 else "accepted"
+        job.failure_code = payload.failure_code or "partial_print"
+        job.paused_reason = payload.error_message[:255]
+        job.paused_at = now
+        job.next_retry_at = now + timedelta(seconds=backoff_seconds)
+        printer.is_online = not payload.printer_offline
+        printer.status = "offline" if payload.printer_offline else "error"
     elif payload.printer_offline:
         # Keep in queue cleanly without wasting retry budget while offline
         job.status = "pending"
-        job.next_retry_at = now + timedelta(seconds=payload.retry_delay_seconds)
+        job.delivery_stage = "queued"
+        job.failure_code = payload.failure_code or "printer_offline"
+        job.next_retry_at = now + timedelta(seconds=backoff_seconds)
         printer.is_online = False
         printer.status = "offline"
     else:
         job.status = "failed"
-        job.next_retry_at = now + timedelta(seconds=payload.retry_delay_seconds)
+        job.delivery_stage = "transmitted" if job.last_printed_byte_offset > 0 else "accepted"
+        job.failure_code = payload.failure_code or "communication_failure"
+        job.next_retry_at = now + timedelta(seconds=backoff_seconds)
         printer.status = "error"
     if printer.current_job_id == job.id:
         printer.current_job_id = None
+    if payload.hardware_flags is not None:
+        printer.hardware_flags = payload.hardware_flags
     printer.last_heartbeat_at = now
     printer.last_error = job.error_message
+
+    _record_print_attempt(
+        db,
+        job,
+        status=job.status,
+        delivery_stage=job.delivery_stage,
+        completion_confirmed=False,
+        failure_code=job.failure_code,
+        failure_reason=job.error_message,
+        bytes_sent=job.last_printed_byte_offset,
+        segments_sent=job.last_printed_segment_index,
+        started_at=job.started_at or now,
+        finished_at=now,
+        metadata={"outcome_unknown": payload.outcome_unknown, "interrupted": payload.interrupted},
+    )
     db.commit()
     db.refresh(job)
     return serialize_print_job(db, job)
 
 
-def resume_paused_print_job(db: Session, job_id: UUID, actor_user_id: UUID, actor_label: str) -> PrintJobOut:
-    job = db.get(ReceiptPrintJob, job_id)
-    if not job:
-        raise HTTPException(status_code=404, detail="Print job not found")
-    return retry_print_job(db, job_id, actor_user_id, actor_label)
+def recover_stale_print_jobs(db: Session, *, stale_seconds: int = 120) -> dict[str, int]:
+    """
+    Recover in-flight `printing` jobs after a backend or print-agent crash/restart.
+    Never silently drops receipts; flags uncertain physical outcomes for reconciliation
+    instead of blindly printing uncontrolled duplicates.
+    """
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(seconds=max(10, stale_seconds))
+    stuck_jobs = list(
+        db.scalars(
+            select(ReceiptPrintJob)
+            .where(ReceiptPrintJob.status == "printing")
+            .order_by(ReceiptPrintJob.created_at.asc())
+            .limit(50)
+        ).all()
+    )
+    recovered_retry = 0
+    marked_interrupted = 0
+    marked_uncertain = 0
+    for job in stuck_jobs:
+        started = _as_utc(job.started_at) or _as_utc(job.updated_at) or _as_utc(job.created_at)
+        if started and started > cutoff:
+            continue
+        if job.last_printed_byte_offset > 0 and not job.completion_confirmed:
+            if job.resume_mode == "exact_offset" and job.last_printed_segment_index < max(1, job.total_segments):
+                job.status = "interrupted"
+                job.delivery_stage = "uncertain"
+                job.failure_code = "restart_interrupted"
+                job.paused_reason = "Printing interrupted by restart; awaiting checkpoint recovery"
+                job.paused_at = now
+                job.next_retry_at = now
+                marked_interrupted += 1
+            else:
+                job.status = "outcome_unknown"
+                job.delivery_stage = "uncertain"
+                job.failure_code = "outcome_unknown"
+                job.error_message = "Print confirmation lost during restart; verify physical slip before reprinting"
+                job.next_retry_at = None
+                marked_uncertain += 1
+        else:
+            job.status = "retry_pending"
+            job.delivery_stage = "queued"
+            job.failure_code = "restart_recovered"
+            job.error_message = "Re-queued automatically after restart before data transmission"
+            job.next_retry_at = now
+            recovered_retry += 1
+
+        _record_print_attempt(
+            db,
+            job,
+            status=job.status,
+            delivery_stage=job.delivery_stage,
+            completion_confirmed=False,
+            failure_code=job.failure_code,
+            failure_reason=job.error_message or job.paused_reason,
+            bytes_sent=job.last_printed_byte_offset,
+            segments_sent=job.last_printed_segment_index,
+            started_at=job.started_at or now,
+            finished_at=now,
+            metadata={"recovery_source": "stale_printing_reclaimer"},
+        )
+        record_audit_log(
+            db,
+            action="printer.stale_job_recovered",
+            entity_type="receipt_print_job",
+            entity_id=str(job.id),
+            details={"new_status": job.status, "failure_code": job.failure_code},
+        )
+    if recovered_retry or marked_interrupted or marked_uncertain:
+        db.flush()
+    return {
+        "recovered_retry": recovered_retry,
+        "marked_interrupted": marked_interrupted,
+        "marked_uncertain": marked_uncertain,
+    }
 
 
-def trigger_kitchen_reprint(
+def list_print_attempts(db: Session, job_id: UUID) -> list[PrintAttemptOut]:
+    rows = list(
+        db.scalars(
+            select(PrintAttempt)
+            .where(PrintAttempt.print_job_id == job_id)
+            .order_by(PrintAttempt.attempt_number.desc(), PrintAttempt.created_at.desc())
+        ).all()
+    )
+    return [PrintAttemptOut.model_validate(r) for r in rows]
+
+
+def probe_printer_device(db: Session, printer_id: UUID, *, actor_user_id: UUID) -> PrinterDeviceOut:
+    """Live printer connectivity & hardware probe with audit trail."""
+    printer = db.get(PrinterDevice, printer_id)
+    if not printer:
+        raise HTTPException(status_code=404, detail="Printer not found")
+
+    now = datetime.now(timezone.utc)
+    if printer.connection_type == "network_escpos" and printer.network_host and _allow_direct_lan_tcp():
+        try:
+            st = query_escpos_tcp_status(printer.network_host, printer.network_port or 9100, timeout_seconds=1.5)
+            printer.is_connected = bool(st["is_connected"])
+            printer.is_online = bool(st["is_online"])
+            printer.paper_status = str(st["paper_status"])
+            printer.hardware_flags = st.get("hardware_flags") or {}
+            printer.last_heartbeat_at = now
+            printer.last_error = st.get("failure_reason")
+            if st.get("failure_code") == "out_of_paper":
+                printer.status = "paused"
+            elif printer.is_online:
+                printer.status = "online"
+            else:
+                printer.status = "error"
+            _auto_restore_jobs_when_printer_ready(db, printer, now)
+        except Exception as exc:
+            printer.is_connected = False
+            printer.is_online = False
+            printer.status = "offline"
+            printer.last_error = f"Printer unreachable at {printer.network_host}:{printer.network_port or 9100} ({str(exc)[:140]})"
+
+    record_audit_log(
+        db,
+        action="printer.status_probed",
+        entity_type="printer_device",
+        entity_id=str(printer.id),
+        actor_user_id=actor_user_id,
+        details={
+            "device_name": printer.device_name,
+            "status": printer.status,
+            "is_online": printer.is_online,
+            "paper_status": printer.paper_status,
+        },
+    )
+    db.commit()
+    db.refresh(printer)
+    return _serialize_printer_device(db, printer)
+
+
+def trigger_authorized_reprint(
     db: Session,
     order_id_or_number: str,
     *,
+    copy_type: str = "customer",
     actor_user_id: UUID,
     actor_label: str,
     staff_canteen_id: Optional[UUID] = None,
     paper_width: Optional[str] = None,
+    reason: Optional[str] = None,
 ) -> PrintJobOut:
-    """Controlled reprint of the EXACT SAME customer receipt for kitchen recovery."""
+    """
+    Explicitly authorized full reprint (`DUPLICATE COPY / REPRINT`) for either customer or kitchen receipt.
+    Preserves exact order, token, and role-scoped QR; never creates a new order or payment transaction.
+    """
     order, receipt = _resolve_order_and_receipt(
         db,
         order_id_or_number,
@@ -1713,9 +2242,12 @@ def trigger_kitchen_reprint(
     receipt = db.scalar(select(Receipt).where(Receipt.id == receipt.id).with_for_update())
     receipt.reprint_count += 1
 
-    printer = _select_kitchen_printer_for_order(db, order.canteen_id, order.counter_id)
+    is_kitchen = copy_type == "kitchen"
+    department = "kitchen" if is_kitchen else "counter"
+    job_type = "kitchen_receipt" if is_kitchen else "customer_receipt"
+    printer = _select_printer_for_department(db, order.canteen_id, order.counter_id, department)
     width = paper_width or (printer.paper_width if printer else "80mm")
-    kitchen_qr = _get_kitchen_qr_payload_for_order(db, order.id)
+    kitchen_qr = _get_kitchen_qr_payload_for_order(db, order.id) if is_kitchen else None
     segments = build_escpos_receipt_segments(
         receipt.receipt_snapshot,
         paper_width="80mm" if width == "a4" else width,
@@ -1723,6 +2255,7 @@ def trigger_kitchen_reprint(
         reprint_number=receipt.reprint_count,
         qr_override=kitchen_qr,
         qr_label="KITCHEN READY QR - SCAN WHEN PREPARED" if kitchen_qr else None,
+        is_kitchen_copy=is_kitchen,
     )
     raw_bytes = b"".join(s["bytes"] for s in segments)
     checksum = compute_escpos_checksum(raw_bytes)
@@ -1742,19 +2275,22 @@ def trigger_kitchen_reprint(
         order_id=order.id,
         canteen_id=order.canteen_id,
         printer_device_id=printer.id if printer else None,
-        job_type="kitchen_receipt",
+        job_type=job_type,
         printer_target=target,
-        printer_name=printer.device_name if printer else "Kitchen Thermal Printer",
+        printer_name=printer.device_name if printer else ("Kitchen Thermal Printer" if is_kitchen else "Counter Receipt Printer"),
         paper_width="80mm" if width == "a4" else width,
         network_host=host,
         network_port=port,
         is_reprint=True,
         status="pending",
+        delivery_stage="queued",
+        completion_confirmed=False,
         max_retries=10,
         payload_checksum=checksum,
         total_bytes=len(raw_bytes),
         total_segments=len(segments),
         resume_mode="exact_offset",
+        reconciliation_notes=reason[:255] if reason else None,
         requested_by_user_id=actor_user_id,
     )
     db.add(job)
@@ -1764,56 +2300,256 @@ def trigger_kitchen_reprint(
     if use_direct_tcp and host:
         job.started_at = now
         try:
-            tcp_res = send_escpos_segments_tcp(host, port or 9100, segments, start_segment_index=0)
-            job.last_printed_segment_index = int(tcp_res.get("printed_segment_index", len(segments)))
-            job.last_printed_byte_offset = int(tcp_res.get("printed_byte_offset", len(raw_bytes)))
-            if tcp_res.get("status") == "paused":
-                job.status = "paused"
-                job.paused_reason = "out_of_paper"
-                job.paused_at = now
-            else:
-                job.status = "completed"
-                job.completed_at = now
-                db.add(
-                    ReceiptPrintHistory(
-                        receipt_id=receipt.id,
-                        print_job_id=job.id,
-                        printed_by_user_id=actor_user_id,
-                        printed_by_label=actor_label,
-                        printer_target=target,
-                        is_reprint=True,
-                        reprint_number=receipt.reprint_count,
-                        status="completed",
-                        printed_at=now,
-                    )
-                )
+            tcp_res = send_escpos_segments_tcp(host, port or 9100, segments, start_segment_index=0, timeout_seconds=1.5)
+            _apply_tcp_segment_result(
+                db,
+                job,
+                receipt,
+                tcp_res,
+                total_segments=len(segments),
+                total_bytes=len(raw_bytes),
+                now=now,
+                printer=printer,
+                actor_user_id=actor_user_id,
+                actor_label=actor_label,
+                started_at=now,
+            )
         except Exception as exc:
             job.status = "failed"
+            job.failure_code = "communication_failure"
             job.error_message = f"Controlled reprint queued/failed: {str(exc)[:180]}"
             job.next_retry_at = now + timedelta(seconds=15)
+            _record_print_attempt(
+                db,
+                job,
+                status="failed",
+                delivery_stage="queued",
+                completion_confirmed=False,
+                failure_code="communication_failure",
+                failure_reason=job.error_message,
+                started_at=now,
+                finished_at=now,
+            )
 
     record_audit_log(
         db,
-        action="kitchen.receipt_reprinted",
+        action="kitchen.receipt_reprinted" if is_kitchen else "customer.receipt_reprinted",
         entity_type="receipt",
         entity_id=receipt.receipt_number,
         actor_user_id=actor_user_id,
-        details={"order_number": order.order_number, "reprint_count": receipt.reprint_count, "print_job_id": str(job.id)},
+        details={
+            "order_number": order.order_number,
+            "copy_type": copy_type,
+            "reprint_count": receipt.reprint_count,
+            "print_job_id": str(job.id),
+            "reason": reason,
+        },
     )
     db.commit()
     db.refresh(job)
     return serialize_print_job(db, job)
 
 
+def reconcile_print_job(
+    db: Session,
+    job_id: UUID,
+    *,
+    resolution: str,
+    reason: str,
+    actor_user_id: UUID,
+    actor_label: str,
+    is_manager: bool = False,
+    paper_width: Optional[str] = None,
+) -> dict[str, Any]:
+    """
+    Authorized manual reconciliation for uncertain (`outcome_unknown`), interrupted, paused, or failed print jobs.
+    Every manual intervention writes a durable PrintAttempt + AuditLog entry.
+    """
+    job = db.get(ReceiptPrintJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Print job not found")
+    receipt = db.get(Receipt, job.receipt_id)
+    order = db.get(Order, job.order_id)
+    if not receipt or not order:
+        raise HTTPException(status_code=404, detail="Receipt or order not found for print job")
+
+    now = datetime.now(timezone.utc)
+    reprint_job_out: Optional[PrintJobOut] = None
+
+    if resolution == "cancel":
+        if not is_manager:
+            raise HTTPException(
+                status_code=403,
+                detail="Only canteen managers or college administrators may cancel a print job",
+            )
+        if job.status == "completed":
+            raise HTTPException(status_code=409, detail="Completed print jobs cannot be cancelled")
+        job.status = "cancelled"
+        job.delivery_stage = "uncertain"
+        job.next_retry_at = None
+        job.reconciled_by_user_id = actor_user_id
+        job.reconciled_at = now
+        job.reconciliation_notes = reason[:255]
+        _record_print_attempt(
+            db,
+            job,
+            status="cancelled",
+            delivery_stage=job.delivery_stage,
+            completion_confirmed=False,
+            confirmation_source="staff_reconciliation",
+            failure_code="authorized_cancel",
+            failure_reason=reason[:255],
+            bytes_sent=job.last_printed_byte_offset,
+            segments_sent=job.last_printed_segment_index,
+            started_at=now,
+            finished_at=now,
+            metadata={"actor_label": actor_label},
+        )
+    elif resolution == "confirm_printed":
+        if order.payment_status != "CONFIRMED":
+            raise HTTPException(status_code=409, detail="Cannot confirm receipt print for an unpaid order")
+        job.status = "completed"
+        job.delivery_stage = "confirmed"
+        job.completion_confirmed = True
+        job.confirmation_source = "staff_reconciliation"
+        job.completed_at = now
+        job.paused_reason = None
+        job.error_message = None
+        job.failure_code = None
+        job.next_retry_at = None
+        job.reconciled_by_user_id = actor_user_id
+        job.reconciled_at = now
+        job.reconciliation_notes = reason[:255]
+        if job.printer_device_id:
+            pr = db.get(PrinterDevice, job.printer_device_id)
+            if pr:
+                pr.last_successful_print_at = now
+                if pr.current_job_id == job.id:
+                    pr.current_job_id = None
+        db.add(
+            ReceiptPrintHistory(
+                receipt_id=receipt.id,
+                print_job_id=job.id,
+                printed_by_user_id=actor_user_id,
+                printed_by_label=f"{actor_label} (Reconciled)",
+                printer_target=job.printer_target,
+                is_reprint=job.is_reprint,
+                reprint_number=receipt.reprint_count if job.is_reprint else 0,
+                status="completed",
+                printed_at=now,
+            )
+        )
+        _record_print_attempt(
+            db,
+            job,
+            status="completed",
+            delivery_stage="confirmed",
+            completion_confirmed=True,
+            confirmation_source="staff_reconciliation",
+            bytes_sent=job.total_bytes,
+            segments_sent=job.total_segments,
+            started_at=now,
+            finished_at=now,
+            metadata={"actor_label": actor_label, "reason": reason},
+        )
+    elif resolution == "authorized_reprint":
+        if order.payment_status != "CONFIRMED":
+            raise HTTPException(status_code=409, detail="Cannot reprint receipt for an unpaid order")
+        job.status = "cancelled" if job.status != "completed" else job.status
+        job.next_retry_at = None
+        job.reconciled_by_user_id = actor_user_id
+        job.reconciled_at = now
+        job.reconciliation_notes = f"Authorized reprint issued: {reason}"[:255]
+        _record_print_attempt(
+            db,
+            job,
+            status="reconciled_reprint",
+            delivery_stage="uncertain",
+            completion_confirmed=False,
+            confirmation_source="staff_reconciliation",
+            failure_reason=reason[:255],
+            bytes_sent=job.last_printed_byte_offset,
+            segments_sent=job.last_printed_segment_index,
+            started_at=now,
+            finished_at=now,
+            metadata={"actor_label": actor_label},
+        )
+        db.flush()
+        copy_type = "customer" if job.job_type == "customer_receipt" else "kitchen"
+        reprint_job_out = trigger_authorized_reprint(
+            db,
+            str(order.id),
+            copy_type=copy_type,
+            actor_user_id=actor_user_id,
+            actor_label=actor_label,
+            staff_canteen_id=job.canteen_id,
+            paper_width=paper_width,
+            reason=reason,
+        )
+    else:
+        raise HTTPException(status_code=400, detail="Unsupported reconciliation resolution")
+
+    record_audit_log(
+        db,
+        action=f"printer.job_reconciled_{resolution}",
+        entity_type="receipt_print_job",
+        entity_id=str(job.id),
+        actor_user_id=actor_user_id,
+        details={
+            "order_number": order.order_number,
+            "resolution": resolution,
+            "reason": reason,
+            "actor_label": actor_label,
+            "reprint_job_id": str(reprint_job_out.id) if reprint_job_out else None,
+        },
+    )
+    db.commit()
+    db.refresh(job)
+    return {
+        "job": serialize_print_job(db, job).model_dump(mode="json"),
+        "reprint_job": reprint_job_out.model_dump(mode="json") if reprint_job_out else None,
+    }
+
+
+def resume_paused_print_job(db: Session, job_id: UUID, actor_user_id: UUID, actor_label: str) -> PrintJobOut:
+    job = db.get(ReceiptPrintJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Print job not found")
+    return retry_print_job(db, job_id, actor_user_id, actor_label)
+
+
+def trigger_kitchen_reprint(
+    db: Session,
+    order_id_or_number: str,
+    *,
+    actor_user_id: UUID,
+    actor_label: str,
+    staff_canteen_id: Optional[UUID] = None,
+    paper_width: Optional[str] = None,
+) -> PrintJobOut:
+    """Controlled reprint (`DUPLICATE COPY / REPRINT`) for kitchen recovery."""
+    return trigger_authorized_reprint(
+        db,
+        order_id_or_number,
+        copy_type="kitchen",
+        actor_user_id=actor_user_id,
+        actor_label=actor_label,
+        staff_canteen_id=staff_canteen_id,
+        paper_width=paper_width,
+        reason="Kitchen controlled reprint",
+    )
+
+
 def process_retryable_network_print_jobs(db: Session) -> dict[str, int]:
-    """Retry any pending/failed direct-TCP print jobs on cron/startup without losing paid orders."""
+    """Recover stale jobs and retry eligible pending/queued/failed/interrupted direct-TCP print jobs with exponential backoff."""
+    stale_stats = recover_stale_print_jobs(db, stale_seconds=120)
     now = datetime.now(timezone.utc)
     jobs = list(
         db.scalars(
             select(ReceiptPrintJob)
             .where(
                 ReceiptPrintJob.printer_target == "network_escpos",
-                ReceiptPrintJob.status.in_(("pending", "failed")),
+                ReceiptPrintJob.status.in_(("pending", "queued", "failed", "interrupted", "retry_pending")),
                 ReceiptPrintJob.retry_count < ReceiptPrintJob.max_retries,
             )
             .order_by(ReceiptPrintJob.created_at.asc())
@@ -1835,18 +2571,28 @@ def process_retryable_network_print_jobs(db: Session) -> dict[str, int]:
         port = job.network_port or settings.DEFAULT_PRINTER_PORT or 9100
         if not host:
             continue
+        printer = db.get(PrinterDevice, job.printer_device_id) if job.printer_device_id else None
         job.retry_count += 1
+        attempt_started = datetime.now(timezone.utc)
         try:
             if job.job_type == "kot":
                 kot_data = get_kitchen_ticket_escpos_payload(
                     db, str(order.id), paper_width="80mm" if job.paper_width == "a4" else job.paper_width
                 )
                 raw_kot = base64.b64decode(kot_data["escpos_base64"])
-                send_escpos_network_tcp(host, port, raw_kot)
-                res = {"status": "completed", "printed_segment_index": 1, "printed_byte_offset": len(raw_kot)}
+                send_escpos_network_tcp(host, port, raw_kot, timeout_seconds=2.0)
+                res = {
+                    "status": "completed",
+                    "delivery_stage": "transmitted",
+                    "completion_confirmed": False,
+                    "confirmation_source": "tcp_ack",
+                    "printed_segment_index": 1,
+                    "printed_byte_offset": len(raw_kot),
+                }
                 segments = [{"bytes": raw_kot}]
             else:
-                kitchen_qr = _get_kitchen_qr_payload_for_order(db, order.id) if job.job_type == "kitchen_receipt" else None
+                is_kitchen = job.job_type == "kitchen_receipt"
+                kitchen_qr = _get_kitchen_qr_payload_for_order(db, order.id) if is_kitchen else None
                 segments = build_escpos_receipt_segments(
                     receipt.receipt_snapshot,
                     paper_width="80mm" if job.paper_width == "a4" else job.paper_width,
@@ -1854,39 +2600,46 @@ def process_retryable_network_print_jobs(db: Session) -> dict[str, int]:
                     reprint_number=receipt.reprint_count if job.is_reprint else 0,
                     qr_override=kitchen_qr,
                     qr_label="KITCHEN READY QR - SCAN WHEN PREPARED" if kitchen_qr else None,
+                    is_kitchen_copy=is_kitchen,
                 )
                 start_seg = job.last_printed_segment_index if job.resume_mode == "exact_offset" else 0
-                res = send_escpos_segments_tcp(host, port, segments, start_segment_index=start_seg)
-            job.last_printed_segment_index = int(res.get("printed_segment_index", len(segments)))
-            job.last_printed_byte_offset = int(res.get("printed_byte_offset", job.total_bytes))
-            if res.get("status") == "paused":
-                job.status = "paused"
-                job.paused_reason = "out_of_paper"
-                job.paused_at = now
+                res = send_escpos_segments_tcp(host, port, segments, start_segment_index=start_seg, timeout_seconds=2.0)
+            _apply_tcp_segment_result(
+                db,
+                job,
+                receipt,
+                res,
+                total_segments=len(segments),
+                total_bytes=job.total_bytes,
+                now=now,
+                printer=printer,
+                actor_user_id=job.requested_by_user_id,
+                actor_label=job.printer_name or "Auto Retry Worker",
+                started_at=attempt_started,
+            )
+            if job.status in ("paused", "interrupted", "outcome_unknown"):
                 paused += 1
             else:
-                job.status = "completed"
-                job.completed_at = now
-                job.error_message = None
                 completed += 1
-                db.add(
-                    ReceiptPrintHistory(
-                        receipt_id=receipt.id,
-                        print_job_id=job.id,
-                        printed_by_user_id=job.requested_by_user_id,
-                        printed_by_label=job.printer_name or "Auto Retry Worker",
-                        printer_target=job.printer_target,
-                        is_reprint=job.is_reprint,
-                        reprint_number=receipt.reprint_count if job.is_reprint else 0,
-                        status="completed",
-                        printed_at=now,
-                    )
-                )
         except Exception as exc:
             job.status = "failed"
+            job.failure_code = "communication_failure"
             job.error_message = f"Auto-retry #{job.retry_count}: {str(exc)[:180]}"
             job.next_retry_at = now + timedelta(seconds=min(300, 15 * (2 ** min(job.retry_count, 4))))
             failed += 1
+            _record_print_attempt(
+                db,
+                job,
+                status="failed",
+                delivery_stage="queued",
+                completion_confirmed=False,
+                failure_code="communication_failure",
+                failure_reason=job.error_message,
+                bytes_sent=job.last_printed_byte_offset,
+                segments_sent=job.last_printed_segment_index,
+                started_at=attempt_started,
+                finished_at=now,
+            )
             try:
                 from app.services.command_center_service import record_auto_incident
 
@@ -1903,7 +2656,13 @@ def process_retryable_network_print_jobs(db: Session) -> dict[str, int]:
                 )
             except Exception:
                 pass
-    return {"checked": len(jobs), "completed": completed, "paused": paused, "failed": failed}
+    return {
+        "checked": len(jobs),
+        "completed": completed,
+        "paused": paused,
+        "failed": failed,
+        **stale_stats,
+    }
 
 
 def build_kitchen_print_dashboard(
@@ -1911,25 +2670,39 @@ def build_kitchen_print_dashboard(
     canteen_id: Optional[UUID] = None,
     status_filter: Optional[str] = None,
     limit: int = 100,
+    scope: str = "kitchen",
 ) -> dict[str, Any]:
-    printer_stmt = select(PrinterDevice).where(PrinterDevice.department == "kitchen").order_by(PrinterDevice.created_at.asc())
+    printer_stmt = select(PrinterDevice).order_by(PrinterDevice.department.asc(), PrinterDevice.created_at.asc())
+    if scope == "kitchen":
+        printer_stmt = printer_stmt.where(PrinterDevice.department == "kitchen")
+    elif scope == "counter":
+        printer_stmt = printer_stmt.where(PrinterDevice.department == "counter")
     if canteen_id:
         printer_stmt = printer_stmt.where(PrinterDevice.canteen_id == canteen_id)
     printers = [_serialize_printer_device(db, p) for p in db.scalars(printer_stmt).all()]
 
-    base_stmt = select(ReceiptPrintJob).where(ReceiptPrintJob.job_type.in_(("kitchen_receipt", "kot")))
+    base_stmt = select(ReceiptPrintJob)
+    if scope == "kitchen":
+        base_stmt = base_stmt.where(ReceiptPrintJob.job_type.in_(("kitchen_receipt", "kot")))
+    elif scope == "counter":
+        base_stmt = base_stmt.where(ReceiptPrintJob.job_type == "customer_receipt")
     if canteen_id:
         base_stmt = base_stmt.where(ReceiptPrintJob.canteen_id == canteen_id)
-    all_kitchen_jobs = list(db.scalars(base_stmt.order_by(ReceiptPrintJob.created_at.desc()).limit(250)).all())
+    all_jobs = list(db.scalars(base_stmt.order_by(ReceiptPrintJob.created_at.desc()).limit(250)).all())
 
-    pending_cnt = sum(1 for j in all_kitchen_jobs if j.status in ("pending", "queued"))
-    printing_cnt = sum(1 for j in all_kitchen_jobs if j.status == "printing")
-    paused_cnt = sum(1 for j in all_kitchen_jobs if j.status == "paused")
-    completed_cnt = sum(1 for j in all_kitchen_jobs if j.status == "completed")
-    failed_cnt = sum(1 for j in all_kitchen_jobs if j.status == "failed")
-    outcome_unknown_cnt = sum(1 for j in all_kitchen_jobs if j.status == "outcome_unknown")
+    pending_cnt = sum(1 for j in all_jobs if j.status in ("pending", "queued"))
+    printing_cnt = sum(1 for j in all_jobs if j.status == "printing")
+    paused_cnt = sum(1 for j in all_jobs if j.status == "paused")
+    interrupted_cnt = sum(1 for j in all_jobs if j.status == "interrupted")
+    retry_pending_cnt = sum(1 for j in all_jobs if j.status == "retry_pending")
+    completed_cnt = sum(1 for j in all_jobs if j.status == "completed")
+    failed_cnt = sum(1 for j in all_jobs if j.status == "failed")
+    outcome_unknown_cnt = sum(1 for j in all_jobs if j.status == "outcome_unknown")
+    cancelled_cnt = sum(1 for j in all_jobs if j.status == "cancelled")
+    customer_cnt = sum(1 for j in all_jobs if j.job_type == "customer_receipt")
+    kitchen_cnt = sum(1 for j in all_jobs if j.job_type in ("kitchen_receipt", "kot"))
 
-    printing_job = next((j for j in all_kitchen_jobs if j.status == "printing"), None)
+    printing_job = next((j for j in all_jobs if j.status == "printing"), None)
     cur_order_no = None
     cur_token = None
     if printing_job:
@@ -1938,18 +2711,23 @@ def build_kitchen_print_dashboard(
         cur_order_no = co.order_number if co else None
         cur_token = cr.pickup_token_code if cr else None
 
-    filtered_jobs = [j for j in all_kitchen_jobs if not status_filter or j.status == status_filter][: max(1, min(limit, 200))]
+    filtered_jobs = [j for j in all_jobs if not status_filter or j.status == status_filter][: max(1, min(limit, 200))]
     return {
         "canteen_id": canteen_id,
         "printers": printers,
         "summary": {
-            "total_jobs": len(all_kitchen_jobs),
+            "total_jobs": len(all_jobs),
             "pending_count": pending_cnt,
             "printing_count": printing_cnt,
             "paused_count": paused_cnt,
+            "interrupted_count": interrupted_cnt,
+            "retry_pending_count": retry_pending_cnt,
             "completed_count": completed_cnt,
             "failed_count": failed_cnt,
             "outcome_unknown_count": outcome_unknown_cnt,
+            "cancelled_count": cancelled_cnt,
+            "customer_receipt_count": customer_cnt,
+            "kitchen_receipt_count": kitchen_cnt,
             "currently_printing_order": cur_order_no,
             "currently_printing_token": cur_token,
             "online_printers": sum(1 for p in printers if p.is_online),
@@ -1964,6 +2742,13 @@ def retry_print_job(db: Session, job_id: UUID, actor_user_id: UUID, actor_label:
     job = db.get(ReceiptPrintJob, job_id)
     if not job:
         raise HTTPException(status_code=404, detail="Print job not found")
+    if job.status == "cancelled":
+        raise HTTPException(status_code=409, detail="Cancelled print jobs cannot be retried; issue an authorized reprint instead")
+    if job.status == "outcome_unknown":
+        raise HTTPException(
+            status_code=409,
+            detail="Uncertain print jobs require staff reconciliation before reprinting to prevent uncontrolled duplicates",
+        )
     receipt = db.get(Receipt, job.receipt_id)
     if not receipt:
         raise HTTPException(status_code=404, detail="Receipt not found")
@@ -1973,6 +2758,7 @@ def retry_print_job(db: Session, job_id: UUID, actor_user_id: UUID, actor_label:
 
     now = datetime.now(timezone.utc)
     job.retry_count += 1
+    printer = db.get(PrinterDevice, job.printer_device_id) if job.printer_device_id else None
 
     if job.printer_target == "network_escpos":
         host = job.network_host or settings.DEFAULT_PRINTER_IP
@@ -1983,11 +2769,19 @@ def retry_print_job(db: Session, job_id: UUID, actor_user_id: UUID, actor_label:
                     db, str(order.id), paper_width="80mm" if job.paper_width == "a4" else job.paper_width
                 )
                 raw_kot = base64.b64decode(kot_data["escpos_base64"])
-                send_escpos_network_tcp(host, port, raw_kot)
-                tcp_res = {"status": "completed", "printed_segment_index": 1, "printed_byte_offset": len(raw_kot)}
+                send_escpos_network_tcp(host, port, raw_kot, timeout_seconds=2.0)
+                tcp_res = {
+                    "status": "completed",
+                    "delivery_stage": "transmitted",
+                    "completion_confirmed": False,
+                    "confirmation_source": "tcp_ack",
+                    "printed_segment_index": 1,
+                    "printed_byte_offset": len(raw_kot),
+                }
                 segments = [{"bytes": raw_kot}]
             else:
-                kitchen_qr = _get_kitchen_qr_payload_for_order(db, order.id) if job.job_type == "kitchen_receipt" else None
+                is_kitchen = job.job_type == "kitchen_receipt"
+                kitchen_qr = _get_kitchen_qr_payload_for_order(db, order.id) if is_kitchen else None
                 segments = build_escpos_receipt_segments(
                     receipt.receipt_snapshot,
                     paper_width="80mm" if job.paper_width == "a4" else job.paper_width,
@@ -1995,25 +2789,41 @@ def retry_print_job(db: Session, job_id: UUID, actor_user_id: UUID, actor_label:
                     reprint_number=receipt.reprint_count if job.is_reprint else 0,
                     qr_override=kitchen_qr,
                     qr_label="KITCHEN READY QR - SCAN WHEN PREPARED" if kitchen_qr else None,
+                    is_kitchen_copy=is_kitchen,
                 )
                 start_seg = job.last_printed_segment_index if (job.resume_mode == "exact_offset" and job.last_printed_segment_index > 0) else 0
-                tcp_res = send_escpos_segments_tcp(host, port, segments, start_segment_index=start_seg)
-            job.last_printed_segment_index = int(tcp_res.get("printed_segment_index", len(segments)))
-            job.last_printed_byte_offset = int(tcp_res.get("printed_byte_offset", job.total_bytes))
-            if tcp_res.get("status") == "paused":
-                job.status = "paused"
-                job.paused_reason = "out_of_paper"
-                job.paused_at = now
-                job.error_message = "Paused: out of paper"
-            else:
-                job.status = "completed"
-                job.completed_at = now
-                job.paused_reason = None
-                job.error_message = None
+                tcp_res = send_escpos_segments_tcp(host, port, segments, start_segment_index=start_seg, timeout_seconds=2.0)
+            _apply_tcp_segment_result(
+                db,
+                job,
+                receipt,
+                tcp_res,
+                total_segments=len(segments),
+                total_bytes=job.total_bytes,
+                now=now,
+                printer=printer,
+                actor_user_id=actor_user_id,
+                actor_label=actor_label,
+                started_at=now,
+            )
         except Exception as exc:
             job.status = "failed"
+            job.failure_code = "communication_failure"
             job.error_message = f"Retry #{job.retry_count} failed: {str(exc)[:180]}"
-            job.next_retry_at = now + timedelta(seconds=15)
+            job.next_retry_at = now + timedelta(seconds=min(300, 15 * (2 ** min(job.retry_count, 4))))
+            _record_print_attempt(
+                db,
+                job,
+                status="failed",
+                delivery_stage="queued",
+                completion_confirmed=False,
+                failure_code="communication_failure",
+                failure_reason=job.error_message,
+                bytes_sent=job.last_printed_byte_offset,
+                segments_sent=job.last_printed_segment_index,
+                started_at=now,
+                finished_at=now,
+            )
             try:
                 from app.services.command_center_service import record_auto_incident
 
@@ -2031,17 +2841,32 @@ def retry_print_job(db: Session, job_id: UUID, actor_user_id: UUID, actor_label:
             except Exception:
                 pass
     elif job.printer_target == "local_agent_escpos":
-        # Re-queue cleanly for the kitchen local print agent, preserving exact checkpoint offset
+        # Re-queue cleanly for the local print agent, preserving exact checkpoint offset
         job.status = "pending"
+        job.delivery_stage = "queued"
         job.paused_reason = None
+        job.failure_code = None
         job.error_message = None
         job.next_retry_at = now
+        _record_print_attempt(
+            db,
+            job,
+            status="pending",
+            delivery_stage="queued",
+            completion_confirmed=False,
+            bytes_sent=job.last_printed_byte_offset,
+            segments_sent=job.last_printed_segment_index,
+            started_at=now,
+            finished_at=now,
+            metadata={"manual_retry_by": actor_label},
+        )
     else:
         job.status = "completed"
+        job.delivery_stage = "completed"
+        job.completion_confirmed = False
+        job.confirmation_source = "browser_dialog"
         job.completed_at = now
         job.error_message = None
-
-    if job.status == "completed":
         db.add(
             ReceiptPrintHistory(
                 receipt_id=receipt.id,
@@ -2055,6 +2880,15 @@ def retry_print_job(db: Session, job_id: UUID, actor_user_id: UUID, actor_label:
                 printed_at=now,
             )
         )
+
+    record_audit_log(
+        db,
+        action="printer.job_retried",
+        entity_type="receipt_print_job",
+        entity_id=str(job.id),
+        actor_user_id=actor_user_id,
+        details={"retry_count": job.retry_count, "status": job.status, "actor_label": actor_label},
+    )
     db.commit()
     db.refresh(job)
     return serialize_print_job(db, job)

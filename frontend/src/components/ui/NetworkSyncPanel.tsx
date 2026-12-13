@@ -1,16 +1,22 @@
 import React, { useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, CloudOff, Database, RefreshCw, Trash2, Wifi } from "lucide-react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle, CheckCircle2, CloudOff, Database, Network, RefreshCw, Trash2, Wifi } from "lucide-react";
 import { api } from "../../api/client";
 import { useOfflineStore } from "../../store/useOfflineStore";
-import { clearAllOfflineCache, flushSyncQueue } from "../../utils/offlineSync";
+import { probeConnectivityState } from "../../utils/connectivity";
+import {
+  clearAllOfflineCache,
+  flushSyncQueue,
+  listOfflineOrderIntents,
+  removeOfflineOrderIntent,
+} from "../../utils/offlineSync";
 import { Badge, Button, Card, useToast } from "./Primitives";
 
 export const NetworkSyncPanel: React.FC = () => {
   const qc = useQueryClient();
   const { pushToast } = useToast();
   const isOnline = useOfflineStore((s) => s.isOnline);
-  const networkState = useOfflineStore((s) => s.networkState);
+  const connectivityMode = useOfflineStore((s) => s.connectivityMode);
   const lastOnlineAt = useOfflineStore((s) => s.lastOnlineAt);
   const lastSyncAt = useOfflineStore((s) => s.lastSyncAt);
   const isFlushing = useOfflineStore((s) => s.isFlushingQueue);
@@ -21,9 +27,17 @@ export const NetworkSyncPanel: React.FC = () => {
   const removeAction = useOfflineStore((s) => s.removeAction);
   const clearCompletedActions = useOfflineStore((s) => s.clearCompletedActions);
   const clearRecoveryLogs = useOfflineStore((s) => s.clearRecoveryLogs);
-  const addRecoveryLog = useOfflineStore((s) => s.addRecoveryLog);
 
   const [probing, setProbing] = useState(false);
+  const [intentTick, setIntentTick] = useState(0);
+  const orderIntents = React.useMemo(() => listOfflineOrderIntents(), [intentTick, isFlushing, lastSyncAt]);
+
+  const { data: serverJournal = [], refetch: refetchJournal } = useQuery<any[]>({
+    queryKey: ["offline-sync-journal"],
+    enabled: connectivityMode !== "COMPLETELY_OFFLINE",
+    staleTime: 10_000,
+    queryFn: async () => (await api.get("/sync/journal?limit=50")).data,
+  });
 
   const pendingCnt = pendingQueue.filter((q) => q.status === "pending" || q.status === "syncing").length;
   const conflictCnt = pendingQueue.filter((q) => q.status === "conflict").length;
@@ -32,15 +46,20 @@ export const NetworkSyncPanel: React.FC = () => {
   const probeConnectivity = async () => {
     setProbing(true);
     try {
-      const res = await api.get("/health", { baseURL: "" });
-      useOfflineStore.getState().setNetworkStatus(true, "online");
-      addRecoveryLog("success", "Manual health probe succeeded", `Server time: ${res.data?.server_time || "ok"}`);
-      await flushSyncQueue(qc);
-      pushToast("Backend reachable & sync queue checked", "success");
-    } catch {
-      useOfflineStore.getState().setNetworkStatus(false, "offline");
-      addRecoveryLog("error", "Manual health probe failed", "Unable to reach /health endpoint.");
-      pushToast("Server unreachable — offline mode active", "error");
+      const res = await probeConnectivityState();
+      if (res.mode !== "COMPLETELY_OFFLINE") {
+        await flushSyncQueue(qc);
+        setIntentTick((n) => n + 1);
+        void refetchJournal();
+        pushToast(
+          res.mode === "ONLINE"
+            ? "ONLINE — Backend reachable & sync queue checked"
+            : "LOCAL NETWORK ONLY — Campus LAN active",
+          res.mode === "ONLINE" ? "success" : "info"
+        );
+      } else {
+        pushToast("COMPLETELY OFFLINE — Server unreachable", "error");
+      }
     } finally {
       setProbing(false);
     }
@@ -51,11 +70,25 @@ export const NetworkSyncPanel: React.FC = () => {
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <Card className="p-4">
           <div className="text-[11px] font-bold uppercase text-slate-500 flex items-center gap-1.5">
-            {isOnline ? <Wifi className="h-3.5 w-3.5 text-emerald-600" /> : <CloudOff className="h-3.5 w-3.5 text-red-600" />}
-            Connectivity Status
+            {connectivityMode === "ONLINE" ? (
+              <Wifi className="h-3.5 w-3.5 text-emerald-600" />
+            ) : connectivityMode === "LOCAL_NETWORK_ONLY" ? (
+              <Network className="h-3.5 w-3.5 text-amber-600" />
+            ) : (
+              <CloudOff className="h-3.5 w-3.5 text-red-600" />
+            )}
+            Connectivity State
           </div>
-          <div className={`mt-1 text-2xl font-black uppercase ${isOnline ? "text-emerald-700" : "text-red-700"}`}>
-            {networkState}
+          <div
+            className={`mt-1 text-lg font-black uppercase ${
+              connectivityMode === "ONLINE"
+                ? "text-emerald-700"
+                : connectivityMode === "LOCAL_NETWORK_ONLY"
+                ? "text-amber-700"
+                : "text-red-700"
+            }`}
+          >
+            {connectivityMode.replace(/_/g, " ")}
           </div>
           <div className="text-[11px] text-slate-500 mt-0.5">
             Last online: {lastOnlineAt ? new Date(lastOnlineAt).toLocaleTimeString() : "N/A"}
@@ -192,6 +225,85 @@ export const NetworkSyncPanel: React.FC = () => {
           </div>
         )}
       </Card>
+
+      {/* Saved Offline Order Intents */}
+      {orderIntents.length > 0 && (
+        <Card className="p-5 space-y-3">
+          <h3 className="font-bold text-slate-900 text-sm">
+            Saved Offline Order Intents ({orderIntents.length})
+          </h3>
+          <div className="space-y-2 text-xs">
+            {orderIntents.map((intent) => (
+              <div
+                key={intent.idempotencyKey}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2"
+              >
+                <div>
+                  <span className="font-mono font-bold text-slate-800">{intent.idempotencyKey}</span>
+                  <div className="text-[11px] text-slate-500">
+                    Saved {new Date(intent.createdAt).toLocaleTimeString()} • Status: <b>{intent.status}</b>
+                    {intent.lastError ? ` • ${intent.lastError}` : ""}
+                  </div>
+                </div>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    removeOfflineOrderIntent(intent.idempotencyKey);
+                    setIntentTick((n) => n + 1);
+                  }}
+                >
+                  Dismiss
+                </Button>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+
+      {/* Server-Authoritative Local Transaction Journal Audit */}
+      {serverJournal.length > 0 && (
+        <Card className="p-5 space-y-3">
+          <div className="flex items-center justify-between">
+            <h3 className="font-bold text-slate-900 text-sm">
+              Durable Server Sync Journal ({serverJournal.length})
+            </h3>
+            <Button size="sm" variant="outline" onClick={() => void refetchJournal()}>
+              <RefreshCw className="h-3.5 w-3.5" /> Refresh Journal
+            </Button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 text-[11px] uppercase text-slate-500">
+                  <th className="py-2 pr-3">Authority</th>
+                  <th className="py-2 pr-3">Reference</th>
+                  <th className="py-2 pr-3">Type</th>
+                  <th className="py-2 pr-3">Status</th>
+                  <th className="py-2 pr-3">Conflict / Cloud Ref</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {serverJournal.slice(0, 20).map((entry: any) => (
+                  <tr key={entry.id}>
+                    <td className="py-2 pr-3 font-mono text-[11px] text-slate-700">{entry.authority_id}</td>
+                    <td className="py-2 pr-3 font-mono text-[10px] text-slate-500">{entry.local_reference}</td>
+                    <td className="py-2 pr-3 font-semibold text-slate-800">{entry.record_type}</td>
+                    <td className="py-2 pr-3">
+                      <Badge tone={entry.status === "synced" ? "green" : entry.status === "conflict" ? "amber" : "slate"}>
+                        {entry.status}
+                      </Badge>
+                    </td>
+                    <td className="py-2 pr-3 text-[11px] text-slate-600">
+                      {entry.conflict_reason || entry.cloud_reference || "—"}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
 
       {/* Recovery Logs */}
       <Card className="p-5 space-y-3">

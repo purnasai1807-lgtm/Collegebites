@@ -27,6 +27,7 @@ import type { LucideIcon } from "lucide-react";
 import { api, getApiError } from "../../api/client";
 import { useRealtimeSync } from "../../hooks/useRealtimeSync";
 import { useAppStore } from "../../store/useAppStore";
+import { useOfflineStore } from "../../store/useOfflineStore";
 import type { Canteen, CartSummary, CollegeSettings } from "../../types";
 import { enableBrowserPushNotifications, playOrderAlertChime, showBrowserNotification } from "../../utils/notifications";
 import { usePwaInstall } from "../../utils/pwa";
@@ -99,6 +100,7 @@ const NavbarContent: React.FC = () => {
   const qc = useQueryClient();
   const { pushToast } = useToast();
   const { user, accessToken, logout, selectedCanteenId, setSelectedCanteen } = useAppStore();
+  const connectivityMode = useOfflineStore((s) => s.connectivityMode);
   const [notifOpen, setNotifOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
   const [opsMenuOpen, setOpsMenuOpen] = useState(false);
@@ -305,6 +307,32 @@ const NavbarContent: React.FC = () => {
               {canteenSelect}
             </div>
           )}
+          <span
+            data-testid="navbar-connectivity-pill"
+            title={`Connectivity state: ${connectivityMode.replace(/_/g, " ")}`}
+            className={`hidden sm:inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-extrabold tracking-wide uppercase ${
+              connectivityMode === "ONLINE"
+                ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                : connectivityMode === "LOCAL_NETWORK_ONLY"
+                ? "bg-amber-50 text-amber-800 border border-amber-300"
+                : "bg-red-50 text-red-700 border border-red-200"
+            }`}
+          >
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                connectivityMode === "ONLINE"
+                  ? "bg-emerald-500"
+                  : connectivityMode === "LOCAL_NETWORK_ONLY"
+                  ? "bg-amber-500 animate-pulse"
+                  : "bg-red-500"
+              }`}
+            />
+            {connectivityMode === "ONLINE"
+              ? "Online"
+              : connectivityMode === "LOCAL_NETWORK_ONLY"
+              ? "Local LAN"
+              : "Offline"}
+          </span>
         </div>
 
         <nav aria-label="Main navigation" className="hidden md:flex flex-wrap items-center gap-1.5">

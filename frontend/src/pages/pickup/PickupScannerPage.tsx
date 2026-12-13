@@ -17,6 +17,8 @@ import {
 import { api, getApiError } from "../../api/client";
 import { useRealtimeSync } from "../../hooks/useRealtimeSync";
 import { useAppStore } from "../../store/useAppStore";
+import { useOfflineStore } from "../../store/useOfflineStore";
+import { fetchWithOfflineCache } from "../../utils/offlineSync";
 import type { Canteen } from "../../types";
 import { BrandLogo } from "../../components/branding/BrandLogo";
 import { Badge, Button, Card, Input, Select, useToast } from "../../components/ui/Primitives";
@@ -84,10 +86,12 @@ export const PickupScannerPage: React.FC = () => {
   const qc = useQueryClient();
   const location = useLocation();
   const { user, selectedCanteenId } = useAppStore();
+  const isOnline = useOfflineStore((s) => s.isOnline);
+  const connectivityMode = useOfflineStore((s) => s.connectivityMode);
 
   const { data: canteens = [] } = useQuery<Canteen[]>({
     queryKey: ["canteens"],
-    queryFn: async () => (await api.get("/canteens")).data,
+    queryFn: () => fetchWithOfflineCache("canteens", async () => (await api.get("/canteens")).data),
   });
 
   const [canteenId, setCanteenId] = useState(user?.assigned_canteen_id || selectedCanteenId || "");
@@ -95,7 +99,10 @@ export const PickupScannerPage: React.FC = () => {
   const { data: canteenDetail } = useQuery<Canteen>({
     queryKey: ["canteen-detail", activeCanteenId],
     enabled: Boolean(activeCanteenId),
-    queryFn: async () => (await api.get(`/canteens/${activeCanteenId}`)).data,
+    queryFn: () =>
+      fetchWithOfflineCache(`canteen-detail:${activeCanteenId}`, async () =>
+        (await api.get(`/canteens/${activeCanteenId}`)).data
+      ),
   });
 
   const { status: boardSyncStatus, lastSyncedAt: boardSyncedAt } = useRealtimeSync({
@@ -117,14 +124,16 @@ export const PickupScannerPage: React.FC = () => {
     staleTime: 0,
     retry: false,
     refetchInterval: () =>
-      typeof navigator !== "undefined" && navigator.onLine === false
+      !isOnline || (typeof navigator !== "undefined" && navigator.onLine === false)
         ? false
         : boardSyncStatus === "live"
         ? 15000
         : 2000,
     refetchIntervalInBackground: false,
-    queryFn: async () =>
-      (await api.get(`/pickup/board/${activeCanteenId}`, { headers: { "Cache-Control": "no-cache", Pragma: "no-cache" } })).data,
+    queryFn: () =>
+      fetchWithOfflineCache(`pickup-board:${activeCanteenId}`, async () =>
+        (await api.get(`/pickup/board/${activeCanteenId}`, { headers: { "Cache-Control": "no-cache", Pragma: "no-cache" } })).data
+      ),
   });
   const effectiveBoardSyncedAt =
     boardUpdatedAt && (!boardSyncedAt || boardUpdatedAt > boardSyncedAt.getTime())
@@ -507,6 +516,13 @@ export const PickupScannerPage: React.FC = () => {
             </p>
           </div>
         </div>
+        {connectivityMode !== "ONLINE" && (
+          <Badge tone={connectivityMode === "LOCAL_NETWORK_ONLY" ? "amber" : "red"}>
+            {connectivityMode === "LOCAL_NETWORK_ONLY"
+              ? "Local Campus LAN Mode"
+              : "Offline — Cached Ready Board (Live Server Needed for Handover)"}
+          </Badge>
+        )}
         <div className="flex flex-wrap gap-2">
           <Select
             value={activeCanteenId}

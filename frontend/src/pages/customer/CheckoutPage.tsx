@@ -9,7 +9,12 @@ import type { Canteen, CartSummary, CollegeSettings, Order } from "../../types";
 import { BrandEmptyState, BrandLogo } from "../../components/branding/BrandLogo";
 import { Badge, Button, Card, Input, InputPromptModal, Modal, Select, useToast } from "../../components/ui/Primitives";
 import { openRazorpayModal, getPublicRazorpayKeyId } from "../../utils/razorpay";
-import { saveOfflineOrderIntent } from "../../utils/offlineSync";
+import {
+  flushSyncQueue,
+  listOfflineOrderIntents,
+  removeOfflineOrderIntent,
+  saveOfflineOrderIntent,
+} from "../../utils/offlineSync";
 
 export const CheckoutPage: React.FC = () => {
   const navigate = useNavigate();
@@ -69,6 +74,9 @@ export const CheckoutPage: React.FC = () => {
   const [noteModalItem, setNoteModalItem] = useState<{ id: string; note: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const isOnline = useOfflineStore((s) => s.isOnline);
+  const connectivityMode = useOfflineStore((s) => s.connectivityMode);
+  const [intentRev, setIntentRev] = useState(0);
+  const savedOrderIntents = useMemo(() => listOfflineOrderIntents(), [intentRev, isOnline, connectivityMode]);
   const getOrCreateCheckoutIdemKey = useAppStore((s) => s.getOrCreateCheckoutIdemKey);
   const clearCheckoutIdemKey = useAppStore((s) => s.clearCheckoutIdemKey);
 
@@ -120,10 +128,11 @@ export const CheckoutPage: React.FC = () => {
       guest_email: !user && guestEmail.trim() ? guestEmail.trim() : null,
       accepted_policy: acceptedPolicy,
     };
-    if (!isOnline || (typeof navigator !== "undefined" && navigator.onLine === false)) {
+    if (connectivityMode !== "ONLINE" || !isOnline || (typeof navigator !== "undefined" && navigator.onLine === false)) {
       saveOfflineOrderIntent(checkoutIdemKey, checkoutPayload);
+      setIntentRev((n) => n + 1);
       pushToast(
-        "Order intent saved offline. It will synchronize after reconnection; no payment or QR has been confirmed.",
+        "Order intent saved offline. It will synchronize automatically when internet returns; no payment or QR has been confirmed.",
         "info"
       );
       return;
@@ -263,6 +272,60 @@ export const CheckoutPage: React.FC = () => {
         <BrandLogo size="sm" />
         <h1 className="text-2xl font-extrabold text-slate-900">Checkout • {activeCanteen?.name}</h1>
       </div>
+
+      {connectivityMode !== "ONLINE" && (
+        <div className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950">
+          <b>{connectivityMode.replace(/_/g, " ")}:</b> Online Razorpay payments require an active internet connection.
+          You can still save an offline order intent — it will submit idempotently when internet returns without creating duplicate orders.
+        </div>
+      )}
+
+      {savedOrderIntents.length > 0 && (
+        <Card className="mb-4 p-4 border-indigo-200 bg-indigo-50/50 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-extrabold text-indigo-950">
+              Saved Offline Order Intents ({savedOrderIntents.length})
+            </div>
+            {connectivityMode === "ONLINE" && (
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={async () => {
+                  await flushSyncQueue(qc);
+                  setIntentRev((n) => n + 1);
+                  pushToast("Synchronized saved order intents", "success");
+                }}
+              >
+                Sync Saved Intents Now
+              </Button>
+            )}
+          </div>
+          {savedOrderIntents.map((intent) => (
+            <div
+              key={intent.idempotencyKey}
+              className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-white border border-indigo-100 px-3 py-2 text-xs"
+            >
+              <div>
+                <div className="font-mono text-[11px] font-bold text-slate-800">{intent.idempotencyKey}</div>
+                <div className="text-[11px] text-slate-500">
+                  Saved {new Date(intent.createdAt).toLocaleTimeString()} • Status: <b>{intent.status}</b>
+                  {intent.lastError ? ` • ${intent.lastError}` : ""}
+                </div>
+              </div>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  removeOfflineOrderIntent(intent.idempotencyKey);
+                  setIntentRev((n) => n + 1);
+                }}
+              >
+                Dismiss
+              </Button>
+            </div>
+          ))}
+        </Card>
+      )}
 
       {cart.validation_errors.length > 0 && (
         <div className="mb-4 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800">

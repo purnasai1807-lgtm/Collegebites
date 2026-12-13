@@ -3,6 +3,10 @@ import Constants from "expo-constants";
 import { create } from "zustand";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
+import {
+  stripSensitiveMobileFields,
+  type MobileConnectivityMode,
+} from "../utils/connectivity";
 
 const API_URL =
   process.env.EXPO_PUBLIC_API_URL ||
@@ -92,10 +96,14 @@ interface MobileState {
   scannedQrCode: string | null;
   guestOrderTokens: Record<string, string>;
   cachedOrders: Record<string, any>;
+  cachedReceipts: Record<string, any>;
   cachedCanteens: any[];
   cachedMenuByCanteen: Record<string, any[]>;
   pendingOrderIntents: PendingOrderIntent[];
   isOnline: boolean;
+  connectivityMode: MobileConnectivityMode;
+  lastOnlineAt: string | null;
+  lastSyncAt: string | null;
   onboardingSeen: boolean;
   hydrated: boolean;
 
@@ -105,12 +113,15 @@ interface MobileState {
   setCanteen: (canteenId: string, qrCode?: string | null) => void;
   saveGuestOrderToken: (orderNumber: string, token: string) => void;
   saveCachedOrder: (orderNumber: string, orderObj: any) => void;
+  saveCachedReceipt: (orderNumber: string, receiptObj: any) => void;
   saveCachedCanteens: (list: any[]) => void;
   saveCachedMenu: (canteenId: string, items: any[]) => void;
   enqueueOrderIntent: (payload: Record<string, any>, idempotencyKey: string) => PendingOrderIntent;
   updateOrderIntent: (idempotencyKey: string, patch: Partial<PendingOrderIntent>) => void;
   removeOrderIntent: (idempotencyKey: string) => void;
   setOnlineStatus: (online: boolean) => void;
+  setConnectivityMode: (mode: MobileConnectivityMode) => void;
+  markSyncedNow: () => void;
   markOnboardingSeen: () => Promise<void>;
 }
 
@@ -126,10 +137,14 @@ export const useMobileStore = create<MobileState>((set, get) => ({
   scannedQrCode: null,
   guestOrderTokens: {},
   cachedOrders: {},
+  cachedReceipts: {},
   cachedCanteens: [],
   cachedMenuByCanteen: {},
   pendingOrderIntents: [],
   isOnline: true,
+  connectivityMode: "ONLINE",
+  lastOnlineAt: new Date().toISOString(),
+  lastSyncAt: null,
   onboardingSeen: false,
   hydrated: false,
 
@@ -192,11 +207,16 @@ export const useMobileStore = create<MobileState>((set, get) => ({
       const validUser = isMobileUser(parsedUser) ? parsedUser : null;
       const loadedCanteens = Array.isArray(parsedCanteens) ? parsedCanteens : [];
       const loadedOrders: Record<string, any> = {};
+      const loadedReceipts: Record<string, any> = {};
       await Promise.all(
         parsedOrders.slice(-MAX_CACHED_ORDERS).map(async (ordNo) => {
           const cachedOrder = parseStoredJson(await getSecureSafely(`cb_order_${ordNo}`), `cb_order_${ordNo}`);
           if (cachedOrder && typeof cachedOrder === "object" && !Array.isArray(cachedOrder)) {
             loadedOrders[ordNo] = cachedOrder;
+          }
+          const cachedReceipt = parseStoredJson(await getSecureSafely(`cb_rec_${ordNo}`), `cb_rec_${ordNo}`);
+          if (cachedReceipt && typeof cachedReceipt === "object" && !Array.isArray(cachedReceipt)) {
+            loadedReceipts[ordNo] = cachedReceipt;
           }
         })
       );
@@ -219,6 +239,7 @@ export const useMobileStore = create<MobileState>((set, get) => ({
         guestSessionId: finalGuestSess,
         guestOrderTokens: parsedGuestTokens,
         cachedOrders: loadedOrders,
+        cachedReceipts: loadedReceipts,
         cachedCanteens: loadedCanteens,
         cachedMenuByCanteen: loadedMenus,
         pendingOrderIntents: parsedPendingIntents,
@@ -299,8 +320,38 @@ export const useMobileStore = create<MobileState>((set, get) => ({
       })),
     };
     set({ cachedOrders: nextMap });
-    setSecure(`cb_order_${orderNumber}`, JSON.stringify(compact)).catch(() => {});
+    setSecure(`cb_order_${orderNumber}`, JSON.stringify(stripSensitiveMobileFields(compact))).catch(() => {});
     setSecure("cb_order_keys", JSON.stringify(keptKeys)).catch(() => {});
+  },
+  saveCachedReceipt: (orderNumber, receiptObj) => {
+    if (!orderNumber || !receiptObj) return;
+    const compact = stripSensitiveMobileFields({
+      receipt_number: receiptObj.receipt_number,
+      order_number: receiptObj.order_number,
+      pickup_token: receiptObj.pickup_token,
+      canteen_name: receiptObj.canteen_name,
+      counter_name: receiptObj.counter_name,
+      order_date: receiptObj.order_date,
+      order_time: receiptObj.order_time,
+      payment_status: receiptObj.payment_status,
+      payment_method: receiptObj.payment_method,
+      total_paid: receiptObj.total_paid,
+      qr_payload: receiptObj.qr_payload,
+      is_reprint: receiptObj.is_reprint,
+      reprint_count: receiptObj.reprint_count,
+      items: (receiptObj.items || []).slice(0, 10).map((it: any) => ({
+        item_name: it.item_name,
+        quantity: it.quantity,
+        unit_price: it.unit_price,
+        line_subtotal: it.line_subtotal,
+      })),
+    });
+    const nextRecs = { ...get().cachedReceipts, [orderNumber]: compact };
+    set({ cachedReceipts: nextRecs });
+    const serialized = JSON.stringify(compact);
+    if (serialized.length <= 1950) {
+      setSecure(`cb_rec_${orderNumber}`, serialized).catch(() => {});
+    }
   },
   saveCachedCanteens: (list) => {
     const compact = (list || []).slice(0, 10).map((c: any) => ({
@@ -358,7 +409,23 @@ export const useMobileStore = create<MobileState>((set, get) => ({
     set({ pendingOrderIntents: next });
     setSecure("cb_pending_order_intents", JSON.stringify(next)).catch(() => {});
   },
-  setOnlineStatus: (isOnline) => set({ isOnline }),
+  setOnlineStatus: (isOnline) =>
+    set((prev) => ({
+      isOnline,
+      connectivityMode: isOnline
+        ? prev.connectivityMode === "LOCAL_NETWORK_ONLY"
+          ? "LOCAL_NETWORK_ONLY"
+          : "ONLINE"
+        : "COMPLETELY_OFFLINE",
+      lastOnlineAt: isOnline ? new Date().toISOString() : prev.lastOnlineAt,
+    })),
+  setConnectivityMode: (connectivityMode) =>
+    set((prev) => ({
+      connectivityMode,
+      isOnline: connectivityMode !== "COMPLETELY_OFFLINE",
+      lastOnlineAt: connectivityMode !== "COMPLETELY_OFFLINE" ? new Date().toISOString() : prev.lastOnlineAt,
+    })),
+  markSyncedNow: () => set({ lastSyncAt: new Date().toISOString() }),
 }));
 
 async function revalidateStoredSession(access: string, refresh: string | null): Promise<void> {
