@@ -1,0 +1,22 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "collegebites",
+  "main": "cloudflare/worker.js",
+  "compatibility_date": "2026-12-23",
+  "keep_vars": true,
+  "vars": {
+    "BACKEND_ORIGIN": "https://collegebites-smart-campus.vercel.app"
+  },
+  "assets": {
+    "directory": "frontend/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*", "/health", "/health/*", "/docs*", "/redoc*", "/openapi.json"]
+  },
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  }
+}
