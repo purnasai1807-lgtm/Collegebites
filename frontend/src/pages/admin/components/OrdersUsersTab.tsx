@@ -41,6 +41,9 @@ export const OrdersUsersTab: React.FC<OrdersUsersTabProps> = ({
   const [ownerPhone, setOwnerPhone] = useState("");
   const [ownerPassword, setOwnerPassword] = useState("");
   const [creatingOwner, setCreatingOwner] = useState(false);
+  const [tokenDateFilter, setTokenDateFilter] = useState("");
+  const [tokenSearch, setTokenSearch] = useState("");
+  const debouncedTokenSearch = useDebouncedValue(tokenSearch, 300);
 
   const isCollegeAdmin = Boolean(user?.roles?.some((r) => r === "super_admin" || r === "college_admin"));
 
@@ -98,6 +101,28 @@ export const OrdersUsersTab: React.FC<OrdersUsersTabProps> = ({
     queryFn: async () => {
       const qs = userKindFilter ? `?user_kind=${encodeURIComponent(userKindFilter)}` : "";
       return (await api.get(`/admin/users${qs}`)).data;
+    },
+  });
+
+  const { data: dailyTokenSummary } = useQuery<any>({
+    queryKey: ["admin-daily-token-summary", activeCanteenId, scopeCanteenOnly, tokenDateFilter, debouncedTokenSearch],
+    staleTime: 10_000,
+    queryFn: async () => {
+      const params = new URLSearchParams();
+      if (scopeCanteenOnly && activeCanteenId) params.set("canteen_id", activeCanteenId);
+      if (tokenDateFilter) params.set("business_date", tokenDateFilter);
+      if (debouncedTokenSearch.trim()) params.set("q", debouncedTokenSearch.trim());
+      params.set("limit", "100");
+      return (await api.get(`/tokens/daily/summary?${params.toString()}`)).data;
+    },
+  });
+
+  const { data: dailyTokenHistory } = useQuery<any>({
+    queryKey: ["admin-daily-token-history", activeCanteenId, scopeCanteenOnly],
+    staleTime: 20_000,
+    queryFn: async () => {
+      const qs = scopeCanteenOnly && activeCanteenId ? `?canteen_id=${encodeURIComponent(activeCanteenId)}` : "";
+      return (await api.get(`/tokens/daily/history${qs}`)).data;
     },
   });
 
@@ -499,6 +524,87 @@ export const OrdersUsersTab: React.FC<OrdersUsersTabProps> = ({
           </div>
         )}
       </Modal>
+
+      <Card className="p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-bold text-slate-900">Daily Token History &amp; Audit (IST — Read-Only)</h2>
+            <p className="text-xs text-slate-500">
+              Tokens reset to 001 automatically at midnight Asia/Kolkata. Generated tokens cannot be reused or edited.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              type="date"
+              value={tokenDateFilter}
+              onChange={(e) => setTokenDateFilter(e.target.value)}
+              className="w-40"
+            />
+            <Input
+              value={tokenSearch}
+              onChange={(e) => setTokenSearch(e.target.value)}
+              placeholder="Search token / order..."
+              className="w-48"
+            />
+          </div>
+        </div>
+
+        {dailyTokenSummary && (
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5 text-xs">
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
+              <div className="text-[10px] font-bold uppercase text-slate-500">Generated Tokens</div>
+              <div className="text-lg font-black text-slate-900">{dailyTokenSummary.total_generated_tokens}</div>
+            </div>
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3">
+              <div className="text-[10px] font-bold uppercase text-emerald-700">Total Paid Orders</div>
+              <div className="text-lg font-black text-emerald-900">{dailyTokenSummary.total_paid_orders}</div>
+            </div>
+            <div className="rounded-xl border border-[#76010d]/25 bg-[#fdf8f0] p-3">
+              <div className="text-[10px] font-bold uppercase text-[#76010d]">Highest Token</div>
+              <div className="text-sm font-black font-mono text-[#380106] mt-1">
+                {dailyTokenSummary.current_token_id || "—"}
+              </div>
+            </div>
+            <div className="rounded-xl border border-blue-200 bg-blue-50 p-3">
+              <div className="text-[10px] font-bold uppercase text-blue-700">Collected</div>
+              <div className="text-lg font-black text-blue-900">{dailyTokenSummary.collected_count}</div>
+            </div>
+            <div className="rounded-xl border border-red-200 bg-red-50 p-3">
+              <div className="text-[10px] font-bold uppercase text-red-700">Cancelled / Refunded</div>
+              <div className="text-lg font-black text-red-900">{dailyTokenSummary.cancelled_or_refunded_count}</div>
+            </div>
+          </div>
+        )}
+
+        {dailyTokenHistory?.days?.length > 0 && (
+          <div className="overflow-x-auto rounded-xl border border-slate-200">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 text-[10px] font-bold uppercase text-slate-500">
+                <tr>
+                  <th className="px-3 py-2">Date (IST)</th>
+                  <th className="px-3 py-2">Highest Token</th>
+                  <th className="px-3 py-2">Paid Orders</th>
+                  <th className="px-3 py-2">Collected</th>
+                  <th className="px-3 py-2">Cancelled</th>
+                  <th className="px-3 py-2">Revenue</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {dailyTokenHistory.days.slice(0, 14).map((d: any) => (
+                  <tr key={d.business_date} className="hover:bg-slate-50">
+                    <td className="px-3 py-2 font-mono font-semibold">{d.business_date}</td>
+                    <td className="px-3 py-2 font-mono text-[#76010d] font-bold">{d.highest_token_id || "—"}</td>
+                    <td className="px-3 py-2">{d.total_paid_orders}</td>
+                    <td className="px-3 py-2">{d.collected_orders}</td>
+                    <td className="px-3 py-2">{d.cancelled_or_refunded_orders}</td>
+                    <td className="px-3 py-2 font-semibold">₹{d.total_revenue}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
 
       <ConfirmModal
         open={Boolean(cancelOrderTarget)}

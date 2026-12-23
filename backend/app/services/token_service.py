@@ -2,7 +2,8 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Optional
 from uuid import UUID
-from sqlalchemy import select
+from fastapi import HTTPException
+from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -11,8 +12,9 @@ from app.core.security import generate_signed_kitchen_qr_token, generate_signed_
 from app.core.time_utils import today_college
 from app.models.college import Canteen
 from app.models.order import Order, OrderStatusHistory
-from app.models.payment import OrderQRCode, OrderTokenSequence, PickupToken
+from app.models.payment import DailyTokenCounter, OrderQRCode, OrderTokenSequence, PickupToken
 from app.models.promotion import LoyaltyAccount, LoyaltyTransaction
+from app.services import sequence_service
 from app.services.audit_service import record_audit_log
 
 QR_VALIDITY_MINUTES = 30
@@ -198,14 +200,29 @@ def sync_qr_validity_on_order_ready(
 
 def generate_token_and_qr_for_confirmed_order(db: Session, order: Order) -> tuple[PickupToken, OrderQRCode]:
     """
-    Atomically generate a unique human-readable pickup token and signed QR authorization
+    Atomically generate a unique daily IST pickup token (CB-YYYYMMDD-NNN) and signed QR authorization
     ONLY after backend payment verification has succeeded.
     Prevents duplicate tokens on retries or duplicate webhook deliveries.
     """
+    if order.payment_status != "CONFIRMED":
+        raise HTTPException(
+            status_code=409,
+            detail="Pickup token can only be generated after backend payment verification",
+        )
+
     existing_token = db.scalar(select(PickupToken).where(PickupToken.order_id == order.id))
     existing_qr = db.scalar(select(OrderQRCode).where(OrderQRCode.order_id == order.id))
-    paid_anchor = _as_utc(order.confirmed_at) or datetime.now(timezone.utc)
+    paid_anchor = _as_utc(order.paid_at) or _as_utc(order.confirmed_at) or datetime.now(timezone.utc)
+    if order.paid_at is None:
+        order.paid_at = paid_anchor
     base_valid_until = _as_utc(order.prep_deadline_at) or (paid_anchor + timedelta(minutes=QR_VALIDITY_MINUTES))
+    if existing_token:
+        if not order.token_id:
+            order.token_id = existing_token.token_code
+        if order.daily_token_number is None:
+            order.daily_token_number = existing_token.sequence_number
+        if order.token_business_date is None:
+            order.token_business_date = existing_token.service_date
     if existing_token and existing_qr:
         changed_existing = False
         if not existing_qr.kitchen_qr_token_hash:
@@ -223,110 +240,29 @@ def generate_token_and_qr_for_confirmed_order(db: Session, order: Order) -> tupl
             db.flush()
         return existing_token, existing_qr
 
-    canteen = db.get(Canteen, order.canteen_id)
-    prefix = (canteen.token_prefix if canteen and canteen.token_prefix else "A").upper()
-    service_day = today_college()
-
-    from sqlalchemy import func
     from sqlalchemy.exc import IntegrityError
-
-    # Carry forward highest sequence used for this canteen+prefix across days so tokens
-    # do not reset to A001/A002 on every calendar rollover or collide with uncollected active tickets.
-    max_seq_ever = db.scalar(
-        select(func.coalesce(func.max(OrderTokenSequence.last_sequence), 0)).where(
-            OrderTokenSequence.canteen_id == order.canteen_id,
-            OrderTokenSequence.prefix == prefix,
-        )
-    ) or 0
-    max_tok_ever = db.scalar(
-        select(func.coalesce(func.max(PickupToken.sequence_number), 0)).where(
-            PickupToken.canteen_id == order.canteen_id,
-            PickupToken.token_code.like(f"{prefix}%"),
-        )
-    ) or 0
-    baseline_seq = max(int(max_seq_ever), int(max_tok_ever))
-
-    if db.bind and db.bind.dialect.name == "postgresql":
-        db.execute(
-            pg_insert(OrderTokenSequence)
-            .values(canteen_id=order.canteen_id, service_date=service_day, prefix=prefix, last_sequence=baseline_seq)
-            .on_conflict_do_nothing(constraint="uq_token_seq_canteen_date_prefix")
-        )
-
-    seq_row = db.scalar(
-        select(OrderTokenSequence)
-        .where(
-            OrderTokenSequence.canteen_id == order.canteen_id,
-            OrderTokenSequence.service_date == service_day,
-            OrderTokenSequence.prefix == prefix,
-        )
-        .with_for_update()
-    )
-    if not seq_row:
-        try:
-            with db.begin_nested():
-                seq_row = OrderTokenSequence(
-                    canteen_id=order.canteen_id,
-                    service_date=service_day,
-                    prefix=prefix,
-                    last_sequence=baseline_seq,
-                )
-                db.add(seq_row)
-                db.flush()
-        except Exception:
-            seq_row = db.scalar(
-                select(OrderTokenSequence)
-                .where(
-                    OrderTokenSequence.canteen_id == order.canteen_id,
-                    OrderTokenSequence.service_date == service_day,
-                    OrderTokenSequence.prefix == prefix,
-                )
-                .with_for_update()
-            )
-            if not seq_row:
-                raise
-
-    if seq_row.last_sequence < baseline_seq:
-        seq_row.last_sequence = baseline_seq
 
     pickup_token = existing_token
     if not pickup_token:
         for attempt in range(6):
-            seq_row.last_sequence += 1
-            seq_num = seq_row.last_sequence
-            token_code = f"{prefix}{seq_num:03d}"
-
-            while db.scalar(
-                select(PickupToken.id).where(
-                    PickupToken.canteen_id == order.canteen_id,
-                    PickupToken.service_date == service_day,
-                    PickupToken.token_code == token_code,
-                )
-            ) or db.scalar(
-                select(PickupToken.id)
-                .join(Order, Order.id == PickupToken.order_id)
-                .where(
-                    PickupToken.canteen_id == order.canteen_id,
-                    PickupToken.token_code == token_code,
-                    Order.status.in_(("PLACED", "ACCEPTED", "PREPARING", "READY")),
-                )
-            ):
-                seq_row.last_sequence += 1
-                seq_num = seq_row.last_sequence
-                token_code = f"{prefix}{seq_num:03d}"
-
+            token_bdate, seq_num, token_code = sequence_service.allocate_daily_token(
+                db, paid_at=paid_anchor
+            )
             try:
                 with db.begin_nested():
                     candidate = PickupToken(
                         order_id=order.id,
                         canteen_id=order.canteen_id,
                         counter_id=order.counter_id,
-                        service_date=service_day,
+                        service_date=token_bdate,
                         token_code=token_code,
                         sequence_number=seq_num,
                         status="ACTIVE",
                     )
                     db.add(candidate)
+                    order.token_business_date = token_bdate
+                    order.daily_token_number = seq_num
+                    order.token_id = token_code
                     db.flush()
                     pickup_token = candidate
                     break
@@ -334,14 +270,10 @@ def generate_token_and_qr_for_confirmed_order(db: Session, order: Order) -> tupl
                 already = db.scalar(select(PickupToken).where(PickupToken.order_id == order.id))
                 if already:
                     pickup_token = already
+                    order.token_business_date = already.service_date
+                    order.daily_token_number = already.sequence_number
+                    order.token_id = already.token_code
                     break
-                max_seq = db.scalar(
-                    select(func.coalesce(func.max(PickupToken.sequence_number), 0)).where(
-                        PickupToken.canteen_id == order.canteen_id,
-                        PickupToken.service_date == service_day,
-                    )
-                ) or 0
-                seq_row.last_sequence = max(seq_row.last_sequence, int(max_seq))
                 if attempt == 5:
                     raise
     assert pickup_token is not None
@@ -417,3 +349,221 @@ def generate_token_and_qr_for_confirmed_order(db: Session, order: Order) -> tupl
                     )
 
     return pickup_token, qr_row
+
+
+def get_daily_token_summary(
+    db: Session,
+    *,
+    business_date: Optional[date] = None,
+    canteen_id: Optional[UUID] = None,
+    status_filter: Optional[str] = None,
+    search_q: Optional[str] = None,
+    limit: int = 200,
+) -> dict:
+    """Return daily IST token counters, status breakdown, and token rows for Staff/Admin dashboards."""
+    bdate = business_date or sequence_service.get_business_date()
+    counter_row = db.get(DailyTokenCounter, bdate)
+    counter_last = int(counter_row.last_token_number) if counter_row else 0
+
+    base_stmt = (
+        select(PickupToken, Order)
+        .join(Order, Order.id == PickupToken.order_id)
+        .where(
+            or_(
+                Order.token_business_date == bdate,
+                PickupToken.service_date == bdate,
+            )
+        )
+    )
+    if canteen_id is not None:
+        base_stmt = base_stmt.where(Order.canteen_id == canteen_id)
+
+    all_rows = db.execute(
+        base_stmt.order_by(PickupToken.sequence_number.desc(), PickupToken.created_at.desc())
+    ).all()
+
+    received_count = 0
+    preparing_count = 0
+    ready_count = 0
+    collected_count = 0
+    cancelled_or_refunded_count = 0
+    highest_seq = counter_last
+    current_token_id: Optional[str] = None
+    filtered_tokens: list[dict] = []
+    q_norm = (search_q or "").strip().lower()
+    st_norm = (status_filter or "").strip().upper()
+
+    for tok, ord_row in all_rows:
+        seq_val = int(ord_row.daily_token_number or tok.sequence_number or 0)
+        tok_id = ord_row.token_id or tok.token_code
+        if seq_val >= highest_seq:
+            highest_seq = seq_val
+            if current_token_id is None:
+                current_token_id = tok_id
+
+        st = (ord_row.status or "").upper()
+        if st in ("PAYMENT_CONFIRMED", "PLACED", "ACCEPTED"):
+            received_count += 1
+        elif st == "PREPARING":
+            preparing_count += 1
+        elif st == "READY":
+            ready_count += 1
+        elif st == "COMPLETED":
+            collected_count += 1
+        elif st in ("CANCELLED", "REJECTED", "REFUNDED"):
+            cancelled_or_refunded_count += 1
+
+        if st_norm:
+            if st_norm == "RECEIVED" and st not in ("PAYMENT_CONFIRMED", "PLACED", "ACCEPTED"):
+                continue
+            if st_norm == "COLLECTED" and st != "COMPLETED":
+                continue
+            if st_norm not in ("RECEIVED", "COLLECTED") and st != st_norm:
+                continue
+
+        if q_norm:
+            haystack = " ".join(
+                filter(
+                    None,
+                    [
+                        tok_id.lower(),
+                        (ord_row.order_number or "").lower(),
+                        str(ord_row.id).lower(),
+                        (ord_row.guest_name or "").lower(),
+                    ],
+                )
+            )
+            if q_norm not in haystack:
+                continue
+
+        if len(filtered_tokens) < max(1, min(500, limit)):
+            filtered_tokens.append(
+                {
+                    "order_id": str(ord_row.id),
+                    "order_number": ord_row.order_number,
+                    "token_id": tok_id,
+                    "daily_token_number": seq_val,
+                    "business_date": bdate.isoformat(),
+                    "token_status": tok.status,
+                    "order_status": ord_row.status,
+                    "payment_status": "PAID" if ord_row.payment_status == "CONFIRMED" else ord_row.payment_status,
+                    "total_amount": f"{Decimal(str(ord_row.total_amount)):.2f}",
+                    "paid_at": (ord_row.paid_at or ord_row.confirmed_at).isoformat()
+                    if (ord_row.paid_at or ord_row.confirmed_at)
+                    else None,
+                    "created_at": ord_row.created_at.isoformat() if ord_row.created_at else None,
+                    "canteen_id": str(ord_row.canteen_id),
+                    "counter_id": str(ord_row.counter_id) if ord_row.counter_id else None,
+                }
+            )
+
+    if current_token_id is None and counter_last > 0:
+        current_token_id = sequence_service.format_daily_token_id(bdate, counter_last)
+
+    total_paid_orders = len(all_rows)
+    return {
+        "business_date": bdate.isoformat(),
+        "timezone": sequence_service.BUSINESS_TIMEZONE,
+        "total_generated_tokens": max(counter_last, total_paid_orders),
+        "highest_token_number": highest_seq,
+        "current_token_id": current_token_id,
+        "total_paid_orders": total_paid_orders,
+        "received_count": received_count,
+        "preparing_count": preparing_count,
+        "ready_count": ready_count,
+        "collected_count": collected_count,
+        "cancelled_or_refunded_count": cancelled_or_refunded_count,
+        "tokens": filtered_tokens,
+    }
+
+
+def get_daily_token_history(
+    db: Session,
+    *,
+    start_date: Optional[date] = None,
+    end_date: Optional[date] = None,
+    canteen_id: Optional[UUID] = None,
+    limit: int = 90,
+) -> dict:
+    """Return read-only date-wise daily token statistics for administrators."""
+    today_bdate = sequence_service.get_business_date()
+    s_date = start_date or (today_bdate - timedelta(days=30))
+    e_date = end_date or today_bdate
+
+    counter_rows = db.scalars(
+        select(DailyTokenCounter)
+        .where(
+            DailyTokenCounter.business_date >= s_date,
+            DailyTokenCounter.business_date <= e_date,
+        )
+        .order_by(DailyTokenCounter.business_date.desc())
+    ).all()
+    counters_by_date = {r.business_date: int(r.last_token_number) for r in counter_rows}
+
+    tok_stmt = (
+        select(PickupToken.service_date, Order.token_business_date, Order.daily_token_number, PickupToken.sequence_number, Order.status, Order.total_amount)
+        .join(Order, Order.id == PickupToken.order_id)
+        .where(
+            or_(
+                (Order.token_business_date >= s_date) & (Order.token_business_date <= e_date),
+                (PickupToken.service_date >= s_date) & (PickupToken.service_date <= e_date),
+            )
+        )
+    )
+    if canteen_id is not None:
+        tok_stmt = tok_stmt.where(Order.canteen_id == canteen_id)
+
+    agg: dict[date, dict] = {}
+    for bdate, last_num in counters_by_date.items():
+        agg[bdate] = {
+            "business_date": bdate.isoformat(),
+            "last_token_number": last_num,
+            "highest_token_id": sequence_service.format_daily_token_id(bdate, last_num) if last_num > 0 else None,
+            "total_paid_orders": 0,
+            "collected_orders": 0,
+            "cancelled_or_refunded_orders": 0,
+            "total_revenue": Decimal("0.00"),
+        }
+
+    for svc_date, ord_bdate, ord_seq, pt_seq, st_raw, amt in db.execute(tok_stmt).all():
+        bdate = ord_bdate or svc_date
+        if not bdate:
+            continue
+        bucket = agg.setdefault(
+            bdate,
+            {
+                "business_date": bdate.isoformat(),
+                "last_token_number": 0,
+                "highest_token_id": None,
+                "total_paid_orders": 0,
+                "collected_orders": 0,
+                "cancelled_or_refunded_orders": 0,
+                "total_revenue": Decimal("0.00"),
+            },
+        )
+        seq_val = int(ord_seq or pt_seq or 0)
+        if seq_val > bucket["last_token_number"]:
+            bucket["last_token_number"] = seq_val
+            bucket["highest_token_id"] = sequence_service.format_daily_token_id(bdate, seq_val)
+        bucket["total_paid_orders"] += 1
+        st = (st_raw or "").upper()
+        if st == "COMPLETED":
+            bucket["collected_orders"] += 1
+        elif st in ("CANCELLED", "REJECTED", "REFUNDED"):
+            bucket["cancelled_or_refunded_orders"] += 1
+        else:
+            bucket["total_revenue"] += Decimal(str(amt or 0))
+        if st == "COMPLETED":
+            bucket["total_revenue"] += Decimal(str(amt or 0))
+
+    items = []
+    for bdate in sorted(agg.keys(), reverse=True)[: max(1, min(365, limit))]:
+        row = agg[bdate]
+        items.append({**row, "total_revenue": f"{row['total_revenue']:.2f}"})
+
+    return {
+        "timezone": sequence_service.BUSINESS_TIMEZONE,
+        "start_date": s_date.isoformat(),
+        "end_date": e_date.isoformat(),
+        "days": items,
+    }

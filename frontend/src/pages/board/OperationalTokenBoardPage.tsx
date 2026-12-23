@@ -12,9 +12,12 @@ import {
   QrCode,
   Search,
   Star,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { api, getApiError } from "../../api/client";
 import { useRealtimeSync } from "../../hooks/useRealtimeSync";
+import { playOrderAlertChime } from "../../utils/notifications";
 import { useAppStore } from "../../store/useAppStore";
 import { useOfflineStore } from "../../store/useOfflineStore";
 import { executeOrQueueSafeMutation, isNetworkOfflineError, readOfflineCache, saveOfflineCache } from "../../utils/offlineSync";
@@ -240,6 +243,9 @@ export const OperationalTokenBoardPage: React.FC = () => {
   const [activeMobileTab, setActiveMobileTab] = useState<string>("all");
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [qrModalCard, setQrModalCard] = useState<OperationalTokenCard | null>(null);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const seenTokenIdsRef = React.useRef<Set<string>>(new Set());
+  const initializedTokensRef = React.useRef(false);
 
   const { data: canteens = [] } = useQuery<Canteen[]>({
     queryKey: ["canteens"],
@@ -308,6 +314,41 @@ export const OperationalTokenBoardPage: React.FC = () => {
     refetchOnWindowFocus: true,
     refetchOnReconnect: true,
   });
+
+  const { data: dailySummary, refetch: refetchDailySummary } = useQuery<any>({
+    queryKey: ["daily-token-summary", activeScope],
+    enabled: Boolean(accessToken),
+    staleTime: 5_000,
+    queryFn: async () => {
+      const qs = activeScope === "all" ? "" : `?canteen_id=${encodeURIComponent(activeScope)}`;
+      return (await api.get(`/tokens/daily/summary${qs}`)).data;
+    },
+    refetchOnWindowFocus: true,
+    refetchOnReconnect: true,
+  });
+
+  useEffect(() => {
+    if (!board) return;
+    const allCards = [
+      ...(board.new_orders || []),
+      ...(board.accepted_orders || []),
+      ...(board.preparing_orders || []),
+      ...(board.ready_for_pickup || []),
+    ];
+    if (!initializedTokensRef.current) {
+      allCards.forEach((c) => seenTokenIdsRef.current.add(c.token_code));
+      initializedTokensRef.current = true;
+      return;
+    }
+    const newlyArrived = allCards.filter((c) => !seenTokenIdsRef.current.has(c.token_code));
+    if (newlyArrived.length > 0) {
+      newlyArrived.forEach((c) => seenTokenIdsRef.current.add(c.token_code));
+      refetchDailySummary();
+      const newest = newlyArrived[0];
+      pushToast(`New paid order token: ${newest.token_code} (${newest.order_number})`, "info");
+      if (soundEnabled) playOrderAlertChime();
+    }
+  }, [board, soundEnabled, pushToast, refetchDailySummary]);
 
   const effectiveOpSyncedAt =
     opUpdatedAt && (!lastSyncedAt || opUpdatedAt > lastSyncedAt.getTime())
@@ -455,8 +496,55 @@ export const OperationalTokenBoardPage: React.FC = () => {
               className="pl-8 w-48 bg-slate-900 border-slate-700 text-white placeholder:text-slate-400"
             />
           </div>
+
+          <Button
+            size="sm"
+            variant={soundEnabled ? "secondary" : "outline"}
+            onClick={() => setSoundEnabled((v) => !v)}
+            title={soundEnabled ? "Mute new paid order chime" : "Enable new paid order chime"}
+            className="text-white border-slate-600"
+          >
+            {soundEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+            {soundEnabled ? "Sound On" : "Muted"}
+          </Button>
         </div>
       </div>
+
+      {/* Daily IST Token Summary Strip */}
+      {dailySummary && (
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4 xl:grid-cols-7">
+          <div className="rounded-xl border border-slate-200 bg-white px-3 py-2">
+            <div className="text-[10px] font-bold uppercase text-slate-500">Business Date (IST)</div>
+            <div className="text-sm font-black font-mono text-slate-900">{dailySummary.business_date}</div>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white px-3 py-2">
+            <div className="text-[10px] font-bold uppercase text-slate-500">Today&apos;s Paid</div>
+            <div className="text-sm font-black text-slate-900">{dailySummary.total_paid_orders}</div>
+          </div>
+          <div className="rounded-xl border border-[#76010d]/25 bg-[#fdf8f0] px-3 py-2">
+            <div className="text-[10px] font-bold uppercase text-[#76010d]">Current Token</div>
+            <div className="text-sm font-black font-mono text-[#380106]">
+              {dailySummary.current_token_id || "—"}
+            </div>
+          </div>
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2">
+            <div className="text-[10px] font-bold uppercase text-amber-800">Received</div>
+            <div className="text-sm font-black text-amber-900">{dailySummary.received_count}</div>
+          </div>
+          <div className="rounded-xl border border-blue-200 bg-blue-50 px-3 py-2">
+            <div className="text-[10px] font-bold uppercase text-blue-800">Preparing</div>
+            <div className="text-sm font-black text-blue-900">{dailySummary.preparing_count}</div>
+          </div>
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2">
+            <div className="text-[10px] font-bold uppercase text-emerald-800">Ready</div>
+            <div className="text-sm font-black text-emerald-900">{dailySummary.ready_count}</div>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2">
+            <div className="text-[10px] font-bold uppercase text-slate-600">Collected</div>
+            <div className="text-sm font-black text-slate-800">{dailySummary.collected_count}</div>
+          </div>
+        </div>
+      )}
 
       {/* Section Filter Tabs & Counts */}
       <div className="flex flex-wrap items-center gap-2">

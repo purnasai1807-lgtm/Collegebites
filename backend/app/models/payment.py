@@ -6,6 +6,7 @@ from typing import Optional
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -125,11 +126,21 @@ class OrderTokenSequence(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     last_sequence: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
+class DailyTokenCounter(Base, TimestampMixin):
+    """Durable daily atomic counter for paid pickup tokens (Asia/Kolkata business date)."""
+
+    __tablename__ = "daily_token_counters"
+
+    business_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    last_token_number: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+
+
 class PickupToken(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = "pickup_tokens"
     __table_args__ = (
         UniqueConstraint("order_id", name="uq_pickup_token_order"),
         UniqueConstraint("canteen_id", "service_date", "token_code", name="uq_pickup_token_scope"),
+        CheckConstraint("sequence_number > 0", name="ck_pickup_tokens_seq_positive"),
         Index("ix_pickup_tokens_lookup", "token_code", "service_date"),
         Index("ix_pickup_tokens_date_canteen_seq", "service_date", "canteen_id", "sequence_number"),
     )
@@ -138,7 +149,7 @@ class PickupToken(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     canteen_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("canteens.id", ondelete="CASCADE"), nullable=False)
     counter_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("counters.id", ondelete="RESTRICT"), nullable=False)
     service_date: Mapped[date] = mapped_column(Date, nullable=False)
-    token_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    token_code: Mapped[str] = mapped_column(String(32), nullable=False)
     sequence_number: Mapped[int] = mapped_column(Integer, nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="ACTIVE")  # ACTIVE | HANDED_OVER | REVOKED
 
@@ -222,7 +233,7 @@ class Receipt(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     receipt_number: Mapped[str] = mapped_column(String(48), nullable=False, unique=True)
     business_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, index=True)
     daily_receipt_sequence: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
-    pickup_token_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    pickup_token_code: Mapped[str] = mapped_column(String(32), nullable=False)
     reprint_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     receipt_snapshot: Mapped[dict] = mapped_column(JSON, nullable=False)
 

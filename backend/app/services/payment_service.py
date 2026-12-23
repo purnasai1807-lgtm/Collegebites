@@ -217,6 +217,8 @@ def _finalize_confirmed_payment(
 
     order.payment_status = "CONFIRMED"
     order.payment_method = payment.method or order.payment_method
+    if order.paid_at is None:
+        order.paid_at = now
     if order.prep_deadline_at is None:
         order.prep_deadline_at = now + timedelta(minutes=30)
     est_mins = max(1, int(order.estimated_prep_minutes or 12))

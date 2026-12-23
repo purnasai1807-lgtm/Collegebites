@@ -43,6 +43,11 @@ def format_receipt_number(business_date: date, sequence: int) -> str:
     return f"REC-{business_date.strftime('%Y%m%d')}-{sequence:06d}"
 
 
+def format_daily_token_id(business_date: date, token_number: int) -> str:
+    """Format a paid pickup token identifier as CB-YYYYMMDD-NNN (zero-padded 3+ digits)."""
+    return f"CB-{business_date.strftime('%Y%m%d')}-{token_number:03d}"
+
+
 def _extract_trailing_int(identifier: Optional[str]) -> int:
     if not identifier or "-" not in identifier:
         return 0
@@ -220,3 +225,121 @@ def allocate_daily_receipt_number(
         if not existing_id:
             return bdate, seq, candidate
     raise RuntimeError(f"Unable to allocate unique daily receipt number for {bdate.isoformat()}")
+
+
+def _baseline_daily_token(db: Session, business_date: date) -> int:
+    from app.models.payment import PickupToken
+
+    max_ord_seq = (
+        db.scalar(
+            select(func.coalesce(func.max(Order.daily_token_number), 0)).where(
+                Order.token_business_date == business_date
+            )
+        )
+        or 0
+    )
+    prefix = f"CB-{business_date.strftime('%Y%m%d')}-"
+    max_ord_tok = db.scalar(select(func.max(Order.token_id)).where(Order.token_id.like(f"{prefix}%")))
+    max_pt_tok = db.scalar(select(func.max(PickupToken.token_code)).where(PickupToken.token_code.like(f"{prefix}%")))
+    return max(int(max_ord_seq), _extract_trailing_int(max_ord_tok), _extract_trailing_int(max_pt_tok))
+
+
+def _next_daily_token_number(db: Session, business_date: date) -> int:
+    """Atomically increment and return daily_token_counters.last_token_number for business_date (IST)."""
+    dialect = db.bind.dialect.name if db.bind else "sqlite"
+    baseline = _baseline_daily_token(db, business_date)
+    now_utc = datetime.now(timezone.utc)
+
+    if dialect == "postgresql":
+        seq_val = db.execute(
+            text(
+                """
+                INSERT INTO daily_token_counters (business_date, last_token_number, created_at, updated_at)
+                VALUES (:business_date, :init_seq, :now, :now)
+                ON CONFLICT (business_date)
+                DO UPDATE SET
+                    last_token_number = GREATEST(daily_token_counters.last_token_number, :baseline) + 1,
+                    updated_at = :now
+                RETURNING last_token_number
+                """
+            ),
+            {
+                "business_date": business_date,
+                "init_seq": baseline + 1,
+                "baseline": baseline,
+                "now": now_utc,
+            },
+        ).scalar_one()
+        return int(seq_val)
+
+    bind_key = id(db.get_bind())
+    claim_key = (bind_key, "daily_token", business_date)
+    with _SQLITE_SEQ_LOCK:
+        existing_db_seq = (
+            db.execute(
+                text(
+                    "SELECT last_token_number FROM daily_token_counters "
+                    "WHERE business_date = :business_date"
+                ),
+                {"business_date": business_date},
+            ).scalar()
+            or 0
+        )
+        claims = _SQLITE_UNCOMMITTED.setdefault(claim_key, {})
+        in_flight_max = max(claims.values(), default=0)
+        next_val = max(int(existing_db_seq), baseline, in_flight_max) + 1
+        claims[id(db)] = next_val
+
+        hooked: set[tuple[int, str, date]] = db.info.setdefault("_daily_seq_hooks", set())
+        if claim_key not in hooked:
+            hooked.add(claim_key)
+            event.listen(db, "after_commit", lambda s, _k=claim_key: _release_sqlite_claim(s, _k))
+            event.listen(db, "after_rollback", lambda s, _k=claim_key: _release_sqlite_claim(s, _k))
+
+        db.execute(
+            text(
+                """
+                INSERT INTO daily_token_counters (business_date, last_token_number, created_at, updated_at)
+                VALUES (:business_date, :next_val, :now, :now)
+                ON CONFLICT (business_date)
+                DO UPDATE SET
+                    last_token_number = MAX(daily_token_counters.last_token_number, :next_val),
+                    updated_at = :now
+                """
+            ),
+            {
+                "business_date": business_date,
+                "next_val": next_val,
+                "now": now_utc,
+            },
+        )
+        return int(next_val)
+
+
+def allocate_daily_token(
+    db: Session,
+    *,
+    paid_at: Optional[datetime] = None,
+    business_date: Optional[date] = None,
+) -> tuple[date, int, str]:
+    """Allocate a unique daily IST pickup token: (business_date, daily_token_number, 'CB-YYYYMMDD-NNN')."""
+    from app.models.payment import PickupToken
+
+    bdate = business_date or get_business_date(paid_at)
+    for _ in range(50):
+        seq = _next_daily_token_number(db, bdate)
+        candidate = format_daily_token_id(bdate, seq)
+        ord_hit = db.scalar(
+            select(Order.id).where(
+                (Order.token_id == candidate)
+                | ((Order.token_business_date == bdate) & (Order.daily_token_number == seq))
+            )
+        )
+        pt_hit = db.scalar(
+            select(PickupToken.id).where(
+                (PickupToken.service_date == bdate) & (PickupToken.token_code == candidate)
+            )
+        )
+        if not ord_hit and not pt_hit:
+            return bdate, seq, candidate
+    raise RuntimeError(f"Unable to allocate unique daily pickup token for {bdate.isoformat()}")

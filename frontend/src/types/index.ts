@@ -246,6 +246,9 @@ export interface Order {
   waiting_time_message?: string | null;
   last_updated_at?: string | null;
   pickup_token_code?: string | null;
+  token_id?: string | null;
+  daily_token_number?: number | null;
+  token_business_date?: string | null;
   qr_verification_path?: string | null;
   qr_token_raw?: string | null;
   qr_verification_token?: string | null;
@@ -516,6 +519,9 @@ export interface PrintJob {
   printer_device_id?: string | null;
   order_number?: string | null;
   pickup_token_code?: string | null;
+  token_id?: string | null;
+  daily_token_number?: number | null;
+  token_business_date?: string | null;
   customer_name?: string | null;
   total_amount?: string | null;
   job_type: string;

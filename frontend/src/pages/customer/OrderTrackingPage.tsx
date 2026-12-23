@@ -33,8 +33,8 @@ import { RealtimeStatusBadge } from "../../components/ui/RealtimeStatusBadge";
 import { getPublicRazorpayKeyId, openRazorpayModal } from "../../utils/razorpay";
 
 const LIFECYCLE_STEPS = [
-  { key: "PAYMENT_PENDING", label: "Payment Pending" },
-  { key: "QUEUED", label: "Paid & In Kitchen" },
+  { key: "PAYMENT_PENDING", label: "Order Received" },
+  { key: "QUEUED", label: "Preparing" },
   { key: "READY", label: "Ready for Pickup" },
   { key: "COLLECTED", label: "Collected" },
 ];
@@ -660,11 +660,20 @@ export const OrderTrackingPage: React.FC = () => {
             </div>
           </div>
 
-          {order.pickup_token_code && (
+          {(order.token_id || order.pickup_token_code) && (
             <div className="flex items-center gap-3">
               <div className="rounded-2xl bg-[#380106] px-6 py-3 text-center text-white">
-                <div className="text-[10px] font-bold uppercase tracking-widest text-[#fdedce]">Pickup Token</div>
-                <div className="text-4xl font-black tracking-wider">{order.pickup_token_code}</div>
+                <div className="text-[10px] font-bold uppercase tracking-widest text-[#fdedce]">
+                  {order.payment_status === "CONFIRMED" ? "Your Order Is Confirmed • Pickup Token" : "Pickup Token"}
+                </div>
+                <div className="text-3xl sm:text-4xl font-black tracking-wider font-mono">
+                  {order.token_id || order.pickup_token_code}
+                </div>
+                {order.payment_status === "CONFIRMED" && (
+                  <div className="mt-1 text-[11px] font-bold text-emerald-300">
+                    Payment Successful • PAID
+                  </div>
+                )}
               </div>
               {order.qr_token_raw && (
                 <button

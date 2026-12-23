@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import importlib.util
 from pathlib import Path
+import re
 from uuid import UUID, uuid4
 
 from fastapi.testclient import TestClient
@@ -410,7 +411,7 @@ def test_07_successful_payment_exact_amount_razorpay_only(client: TestClient):
     conf_r = ver_r.json()
     assert conf_r["payment_status"] == "CONFIRMED"
     assert Decimal(conf_r["total_amount"]) == expected
-    assert conf_r["pickup_token_code"] and conf_r["pickup_token_code"].startswith("A")
+    assert conf_r["pickup_token_code"] and re.fullmatch(r"CB-\d{8}-\d{3}", conf_r["pickup_token_code"])
     assert conf_r["qr_verification_path"]
 
     with SessionLocal() as db:
@@ -804,9 +805,10 @@ def test_18_to_22_independent_menus_orders_kds_queues_and_tokens(client: TestCli
         },
     ).json()
 
-    # Scenario 22: Pickup tokens generated for correct counter (A... vs S...)
-    assert conf_m["pickup_token_code"].startswith("A")
-    assert conf_s["pickup_token_code"].startswith("S")
+    # Scenario 22: Independent daily pickup tokens generated for each paid order (CB-YYYYMMDD-NNN)
+    assert re.fullmatch(r"CB-\d{8}-\d{3}", conf_m["pickup_token_code"])
+    assert re.fullmatch(r"CB-\d{8}-\d{3}", conf_s["pickup_token_code"])
+    assert conf_m["pickup_token_code"] != conf_s["pickup_token_code"]
     assert conf_m["canteen_id"] == main["id"]
     assert conf_s["canteen_id"] == snacks["id"]
 

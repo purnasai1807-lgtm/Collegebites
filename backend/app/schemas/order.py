@@ -194,6 +194,9 @@ class OrderOut(ORMModel):
     waiting_time_message: Optional[str] = None
     last_updated_at: Optional[datetime] = None
     pickup_token_code: Optional[str] = None
+    token_id: Optional[str] = None
+    daily_token_number: Optional[int] = None
+    token_business_date: Optional[date] = None
     qr_verification_path: Optional[str] = None
     qr_token_raw: Optional[str] = None
     qr_verification_token: Optional[str] = None

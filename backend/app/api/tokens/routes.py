@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Optional
 from uuid import UUID
 
@@ -27,7 +27,7 @@ from app.core.permissions import (
 from app.core.security import generate_signed_qr_token
 from app.models.order import Order
 from app.models.payment import OrderQRCode, PickupToken, Receipt
-from app.services import receipt_service
+from app.services import receipt_service, token_service
 from app.services.audit_service import record_audit_log
 from app.services.qr_location_service import render_qr_png_bytes
 
@@ -49,6 +49,62 @@ def _staff_cid(principal: Optional[AuthenticatedPrincipal]) -> Optional[UUID]:
     if principal.has_role(ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN):
         return None
     return principal.assigned_canteen_id
+
+
+@router.get("/daily/summary")
+def get_daily_tokens_summary(
+    response: Response,
+    business_date: Optional[date] = Query(default=None),
+    canteen_id: Optional[UUID] = Query(default=None),
+    status: Optional[str] = Query(default=None),
+    q: Optional[str] = Query(default=None),
+    limit: int = Query(default=200, ge=1, le=500),
+    principal: AuthenticatedPrincipal = Depends(require_roles(*STAFF_ROLES)),
+    db: Session = Depends(get_db),
+):
+    """Real-time daily IST token summary and read-only token queue for Staff/Admin dashboards."""
+    set_private_no_store(response)
+    scoped_cid = (
+        canteen_id
+        if principal.has_role(ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN)
+        else (principal.assigned_canteen_id or canteen_id)
+    )
+    return token_service.get_daily_token_summary(
+        db,
+        business_date=business_date,
+        canteen_id=scoped_cid,
+        status_filter=status,
+        search_q=q,
+        limit=limit,
+    )
+
+
+@router.get("/daily/history")
+def get_daily_tokens_history(
+    response: Response,
+    start_date: Optional[date] = Query(default=None),
+    end_date: Optional[date] = Query(default=None),
+    canteen_id: Optional[UUID] = Query(default=None),
+    limit: int = Query(default=90, ge=1, le=365),
+    principal: AuthenticatedPrincipal = Depends(
+        require_roles(ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN, ROLE_CANTEEN_MANAGER)
+    ),
+    db: Session = Depends(get_db),
+):
+    """Read-only date-wise daily token statistics and audit history for Administrators."""
+    set_private_no_store(response)
+    scoped_cid = (
+        canteen_id
+        if principal.has_role(ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN)
+        else (principal.assigned_canteen_id or canteen_id)
+    )
+    return token_service.get_daily_token_history(
+        db,
+        start_date=start_date,
+        end_date=end_date,
+        canteen_id=scoped_cid,
+        limit=limit,
+    )
 
 
 @router.get("/receipts/my")

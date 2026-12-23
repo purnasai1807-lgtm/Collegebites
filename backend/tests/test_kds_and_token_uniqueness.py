@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from app.core.time_utils import today_college
 from app.integrations.razorpay_client import razorpay_gateway
 from app.models.order import Order
-from app.models.payment import OrderTokenSequence, PickupToken
+from app.models.payment import DailyTokenCounter, OrderTokenSequence, PickupToken
 from tests.conftest import login_as
 
 
@@ -59,7 +59,8 @@ def test_tokens_never_repeat_across_days_and_stale_orders_hidden_by_default(clie
 
     # Place a prior-day order and backdate both Order + PickupToken + sequence row by 5 days
     prior_order = _place_paid_order(client, student["headers"], main_canteen["id"], food["id"])
-    assert prior_order["pickup_token_code"] == "A001"
+    prior_token = prior_order["pickup_token_code"]
+    assert prior_token.startswith("CB-") and prior_token.endswith("-001")
     # Move prior order to READY so it stays active on DB
     assert client.post(f"/api/v1/kitchen/orders/{prior_order['id']}/accept", headers=kitchen["headers"]).status_code == 200
     assert client.post(f"/api/v1/kitchen/orders/{prior_order['id']}/start-preparing", headers=kitchen["headers"]).status_code == 200
@@ -67,24 +68,31 @@ def test_tokens_never_repeat_across_days_and_stale_orders_hidden_by_default(clie
 
     stale_dt = datetime.now(timezone.utc) - timedelta(days=5)
     stale_date = today_college() - timedelta(days=5)
+    stale_token_id = f"CB-{stale_date.strftime('%Y%m%d')}-001"
 
     ord_row = clean_db_and_seed.get(Order, UUID(prior_order["id"]))
     assert ord_row is not None
     ord_row.created_at = stale_dt
+    ord_row.token_business_date = stale_date
+    ord_row.token_id = stale_token_id
     tok_row = clean_db_and_seed.query(PickupToken).filter(PickupToken.order_id == ord_row.id).one()
     tok_row.service_date = stale_date
-    seq_row = clean_db_and_seed.query(OrderTokenSequence).filter(
-        OrderTokenSequence.canteen_id == ord_row.canteen_id
-    ).one()
-    seq_row.service_date = stale_date
+    tok_row.token_code = stale_token_id
+    today_counter = clean_db_and_seed.get(DailyTokenCounter, today_college())
+    if today_counter is not None:
+        clean_db_and_seed.delete(today_counter)
+        clean_db_and_seed.flush()
+    stale_counter = clean_db_and_seed.get(DailyTokenCounter, stale_date)
+    if stale_counter is None:
+        clean_db_and_seed.add(DailyTokenCounter(business_date=stale_date, last_token_number=1))
     clean_db_and_seed.commit()
 
-    # Now place a brand-new order today: must continue monotonically to A002 (NOT repeat A001!)
+    # Now place a brand-new order today: starts cleanly at today's CB-YYYYMMDD-001 (distinct from stale date!)
     today_order = _place_paid_order(client, student["headers"], main_canteen["id"], food["id"])
-    assert today_order["pickup_token_code"] == "A002"
-    assert today_order["pickup_token_code"] != prior_order["pickup_token_code"]
+    assert today_order["pickup_token_code"].startswith("CB-") and today_order["pickup_token_code"].endswith("-001")
+    assert today_order["pickup_token_code"] != stale_token_id
 
-    # Default KDS excludes stale prior-day tickets so A001 & A002 do not clutter today's screen
+    # Default KDS excludes stale prior-day tickets so old tickets do not clutter today's screen
     live_kds = client.get(f"/api/v1/kitchen/canteens/{main_canteen['id']}/orders", headers=kitchen["headers"]).json()
     live_ids = {o["id"] for o in live_kds}
     assert today_order["id"] in live_ids
@@ -103,7 +111,7 @@ def test_tokens_never_repeat_across_days_and_stale_orders_hidden_by_default(clie
     ver_old = client.post(
         "/api/v1/pickup/verify",
         headers=manager["headers"],
-        json={"pickup_token": "A001", "canteen_id": main_canteen["id"]},
+        json={"pickup_token": stale_token_id, "canteen_id": main_canteen["id"]},
     )
     assert ver_old.status_code == 200, ver_old.text
     assert ver_old.json()["can_handover"] is True

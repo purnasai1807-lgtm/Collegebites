@@ -56,6 +56,7 @@ from app.models.order import (
     SlotReservation,
 )
 from app.models.payment import (
+    DailyTokenCounter,
     Invoice,
     OrderHandoverRecord,
     OrderQRCode,
@@ -230,6 +231,7 @@ __all__ = [
     "ReconciliationRun",
     "PaymentReconciliation",
     "OrderTokenSequence",
+    "DailyTokenCounter",
     "PickupToken",
     "OrderQRCode",
     "QRVerificationEvent",

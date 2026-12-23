@@ -6,6 +6,7 @@ from typing import Optional
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -101,11 +102,16 @@ class Order(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         Index("ix_orders_active_deadline", "status", "prep_deadline_at", "is_delayed"),
         Index("ix_orders_payment_confirmed_at", "payment_status", "confirmed_at"),
         UniqueConstraint("business_date", "daily_order_sequence", name="uq_orders_business_date_seq"),
+        UniqueConstraint("token_business_date", "daily_token_number", name="uq_orders_token_date_number"),
+        CheckConstraint("daily_token_number IS NULL OR daily_token_number > 0", name="ck_orders_daily_token_positive"),
     )
 
     order_number: Mapped[str] = mapped_column(String(40), nullable=False, unique=True, index=True)
     business_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, index=True)
     daily_order_sequence: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    token_business_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, index=True)
+    daily_token_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    token_id: Mapped[Optional[str]] = mapped_column(String(32), nullable=True, unique=True, index=True)
     idempotency_key: Mapped[Optional[str]] = mapped_column(String(120), unique=True, index=True)
     canteen_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("canteens.id", ondelete="RESTRICT"), nullable=False, index=True)
     counter_id: Mapped[Optional[uuid.UUID]] = mapped_column(ForeignKey("counters.id", ondelete="RESTRICT"), nullable=True)
@@ -139,6 +145,7 @@ class Order(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     estimated_prep_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=12)
     estimated_pickup_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     prep_deadline_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    paid_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     confirmed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     accepted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     preparing_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
