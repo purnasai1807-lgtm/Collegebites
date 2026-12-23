@@ -133,7 +133,8 @@ def create_app() -> FastAPI:
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 
     # Vercel Edge automatically applies Brotli/GZip compression; skip duplicate Python CPU compression on Vercel.
-    if not os.environ.get("VERCEL"):
+    # Cloudflare compresses at the edge too, and GZip here would buffer SSE streams.
+    if not (os.environ.get("VERCEL") or os.environ.get("CLOUDFLARE")):
         app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(PureASGIRateLimitMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
