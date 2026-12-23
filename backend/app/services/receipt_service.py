@@ -493,7 +493,7 @@ def _allow_direct_lan_tcp() -> bool:
     Vercel/Lambda cloud functions must NEVER attempt direct TCP connections to private
     campus LAN thermal printer IPs. Route to `local_agent_escpos` on serverless runtimes.
     """
-    if os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+    if os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME") or os.environ.get("CLOUDFLARE"):
         return False
     return True
 
