@@ -25,6 +25,7 @@ import type { Canteen, OperationalTokenBoardResponse, OperationalTokenCard } fro
 import { BrandLogo } from "../../components/branding/BrandLogo";
 import { Badge, Button, Card, Input, Modal, Select, useToast } from "../../components/ui/Primitives";
 import { RealtimeStatusBadge } from "../../components/ui/RealtimeStatusBadge";
+import { CustomQRStaffLookup } from "../../components/payments/CustomQRStaffLookup";
 
 const KITCHEN_PROCESS_ROLES = new Set(["super_admin", "college_admin", "canteen_manager", "kitchen_staff"]);
 const HANDOVER_ROLES = new Set(["super_admin", "college_admin", "canteen_manager", "cashier", "pickup_staff"]);
@@ -547,6 +548,7 @@ export const OperationalTokenBoardPage: React.FC = () => {
       )}
 
       {/* Section Filter Tabs & Counts */}
+      <CustomQRStaffLookup canteenId={activeScope !== "all" ? activeScope : undefined} />
       <div className="flex flex-wrap items-center gap-2">
         <Button
           size="sm"

@@ -28,6 +28,13 @@ _SENSITIVE_KEY_TOKENS = (
     "redis_url",
     "webhook_secret",
     "razorpay_key_secret",
+    "client_secret",
+    "api_secret",
+    "signing_key",
+    "custom_qr_secret",
+    "x_custom_qr_signature",
+    "upi_pin",
+    "otp",
 )
 
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (

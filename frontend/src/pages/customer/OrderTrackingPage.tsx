@@ -31,6 +31,7 @@ import { ReceiptSlip } from "../../components/receipt/ReceiptSlip";
 import { Badge, Button, Card, ConfirmModal, Modal, useToast } from "../../components/ui/Primitives";
 import { RealtimeStatusBadge } from "../../components/ui/RealtimeStatusBadge";
 import { getPublicRazorpayKeyId, openRazorpayModal } from "../../utils/razorpay";
+import { CustomQRCheckoutCard } from "../../components/payments/CustomQRCheckoutCard";
 
 const LIFECYCLE_STEPS = [
   { key: "PAYMENT_PENDING", label: "Order Received" },
@@ -301,7 +302,12 @@ export const OrderTrackingPage: React.FC = () => {
     if (!canQueryOrder) return;
     const handleResync = async () => {
       if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-      if (order?.id && order.payment_status !== "CONFIRMED" && order.status === "PAYMENT_PENDING") {
+      if (
+        order?.id &&
+        order.payment_method !== "custom_qr" &&
+        order.payment_status !== "CONFIRMED" &&
+        order.status === "PAYMENT_PENDING"
+      ) {
         try {
           await api.post(`/payments/razorpay/sync/${order.id}`, {}, { headers: guestHeaders });
         } catch {
@@ -786,6 +792,16 @@ export const OrderTrackingPage: React.FC = () => {
         )}
 
         <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
+          {order.payment_method === "custom_qr" && (
+            <div className="w-full mb-3">
+              <CustomQRCheckoutCard
+                orderNumber={order.order_number}
+                orderId={order.id}
+                guestToken={effectiveToken}
+                onConfirmed={() => void refetch()}
+              />
+            </div>
+          )}
           <div className="text-xs text-slate-500 flex flex-wrap items-center gap-3">
             <span className="inline-flex items-center gap-1">
               <Utensils className="h-4 w-4" /> Est. Prep: ~{order.estimated_prep_minutes + order.delayed_minutes} mins
@@ -805,7 +821,9 @@ export const OrderTrackingPage: React.FC = () => {
             )}
           </div>
           <div className="flex flex-wrap gap-2">
-            {order.payment_status !== "CONFIRMED" && ["PAYMENT_PENDING", "PAYMENT_FAILED"].includes(order.status) && (
+            {order.payment_status !== "CONFIRMED" &&
+              order.payment_method !== "custom_qr" &&
+              ["PAYMENT_PENDING", "PAYMENT_FAILED"].includes(order.status) && (
               <>
                 <Button size="sm" variant="primary" disabled={busy || !isOnline} onClick={() => void handleRetryOnlinePayment()}>
                   <RefreshCw className="h-3.5 w-3.5" /> Pay via Razorpay

@@ -9,6 +9,7 @@ import type { Canteen, CartSummary, CollegeSettings, Order } from "../../types";
 import { BrandEmptyState, BrandLogo } from "../../components/branding/BrandLogo";
 import { Badge, Button, Card, Input, InputPromptModal, Modal, Select, useToast } from "../../components/ui/Primitives";
 import { openRazorpayModal, getPublicRazorpayKeyId } from "../../utils/razorpay";
+import type { CustomQRConfigStatus } from "../../types/customQr";
 import {
   flushSyncQueue,
   listOfflineOrderIntents,
@@ -58,7 +59,13 @@ export const CheckoutPage: React.FC = () => {
   });
 
   const [slotId, setSlotId] = useState("");
-  const paymentMethod = "razorpay" as const;
+  const [selectedMethod, setSelectedMethod] = useState<"razorpay" | "custom_qr">("razorpay");
+  const paymentMethod = selectedMethod;
+  const { data: customQrConfig } = useQuery<CustomQRConfigStatus>({
+    queryKey: ["custom-qr-config"],
+    staleTime: 60_000,
+    queryFn: async () => (await api.get("/payments/custom-qr/config")).data,
+  });
   const [orderType, setOrderType] = useState<"pickup" | "dine_in" | "qr_table">(
     selectedTableId ? "qr_table" : "pickup"
   );
@@ -139,6 +146,41 @@ export const CheckoutPage: React.FC = () => {
     }
     setBusy(true);
     try {
+      if (selectedMethod === "custom_qr") {
+        if (!customQrConfig?.can_generate_qr) {
+          pushToast(
+            "Custom Dynamic UPI QR activation is pending (API credentials not yet configured). Please use Razorpay.",
+            "info"
+          );
+          return;
+        }
+        const cqrRes = await api.post<{
+          order_id: string;
+          order_number: string;
+          guest_access_token?: string | null;
+          payment: { status: string };
+        }>(
+          "/payments/custom-qr/checkout",
+          {
+            canteen_id: activeCanteen.id,
+            order_type: orderType === "dine_in" || orderType === "qr_table" ? orderType : "pickup",
+            idempotency_key: checkoutIdemKey,
+            guest_name: !user ? guestName : null,
+            guest_phone: !user && guestPhone.trim() ? guestPhone.trim() : null,
+            guest_email: !user && guestEmail.trim() ? guestEmail.trim() : null,
+            accepted_policy: acceptedPolicy,
+            use_cart: true,
+          },
+          { headers: { "X-Idempotency-Key": checkoutIdemKey } }
+        );
+        clearCheckoutIdemKey();
+        if (cqrRes.data.guest_access_token) {
+          saveGuestOrderToken(cqrRes.data.order_number, cqrRes.data.guest_access_token);
+        }
+        qc.invalidateQueries({ queryKey: ["cart", activeCanteen.id] });
+        navigate(`/orders/${cqrRes.data.order_number}`);
+        return;
+      }
       const res = await api.post<Order>(
         "/orders/checkout",
         checkoutPayload,
@@ -454,20 +496,53 @@ export const CheckoutPage: React.FC = () => {
                 <Badge tone="green">Razorpay Verified • Online Only</Badge>
               </div>
               {activeCanteen?.allow_online_payment && (college?.razorpay_enabled ?? true) ? (
-                <div className="rounded-xl border border-[#76010d] bg-[#fdf8f0] p-3.5 text-left text-xs font-bold text-[#380106]">
-                  <div className="flex items-center gap-2">
-                    <CreditCard className="h-4 w-4 text-[#76010d]" />
-                    <span>Razorpay Standard Checkout</span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedMethod("razorpay")}
+                  className={`w-full rounded-xl border p-3.5 text-left text-xs font-bold transition ${
+                    selectedMethod === "razorpay"
+                      ? "border-[#76010d] bg-[#fdf8f0] text-[#380106] ring-1 ring-[#76010d]"
+                      : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="flex items-center gap-2">
+                      <CreditCard className="h-4 w-4 text-[#76010d]" />
+                      <span>Razorpay Standard Checkout</span>
+                    </span>
+                    {selectedMethod === "razorpay" && <Badge tone="green">Selected</Badge>}
                   </div>
                   <div className="mt-1 font-normal text-slate-600">
                     UPI Apps (GPay, PhonePe, Paytm), UPI QR, Cards &amp; Netbanking • Server-verified HMAC signature
                   </div>
-                </div>
+                </button>
               ) : (
                 <div className="rounded-xl border border-red-200 bg-red-50 p-3 text-xs text-red-800">
                   Razorpay online checkout is currently disabled for this canteen.
                 </div>
               )}
+
+              <button
+                type="button"
+                onClick={() => setSelectedMethod("custom_qr")}
+                className={`mt-2 w-full rounded-xl border p-3.5 text-left text-xs font-bold transition ${
+                  selectedMethod === "custom_qr"
+                    ? "border-[#76010d] bg-[#fdf8f0] text-[#380106] ring-1 ring-[#76010d]"
+                    : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span>Custom Dynamic UPI QR</span>
+                  <Badge tone={customQrConfig?.can_generate_qr ? "blue" : "amber"}>
+                    {customQrConfig?.can_generate_qr ? "Ready" : "Activation Pending"}
+                  </Badge>
+                </div>
+                <div className="mt-1 font-normal text-slate-600">
+                  {customQrConfig?.can_generate_qr
+                    ? "Order-specific fixed-amount dynamic UPI QR verified on backend before issuing your token."
+                    : "Provider API credentials are not yet configured. No fake QR is shown — use Razorpay above to complete payment."}
+                </div>
+              </button>
             </div>
           </Card>
         </div>
@@ -525,6 +600,10 @@ export const CheckoutPage: React.FC = () => {
                 ? "Save Order Intent for Reconnection"
                 : busy
                 ? "Processing..."
+                : selectedMethod === "custom_qr"
+                ? customQrConfig?.can_generate_qr
+                  ? `Pay ₹${cart.total_amount} via Dynamic UPI QR`
+                  : "Custom UPI QR Activation Pending"
                 : `Pay ₹${cart.total_amount} with Razorpay`}
             </Button>
           </Card>

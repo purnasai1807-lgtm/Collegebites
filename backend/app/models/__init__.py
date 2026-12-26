@@ -74,6 +74,16 @@ from app.models.payment import (
     ReceiptPrintJob,
     ReconciliationRun,
 )
+from app.models.custom_qr import (
+    CustomQRPayment,
+    CustomQRPaymentAttempt,
+    CustomQRPaymentAuditLog,
+    CustomQRReconciliation,
+    CustomQRRefund,
+    CustomQRSettlement,
+    CustomQRTransaction,
+    CustomQRWebhookEvent,
+)
 from app.models.inventory import (
     DailyFoodPrepLog,
     GoodsReceipt,
@@ -241,6 +251,14 @@ __all__ = [
     "Receipt",
     "ReceiptPrintJob",
     "ReceiptPrintHistory",
+    "CustomQRPayment",
+    "CustomQRPaymentAttempt",
+    "CustomQRTransaction",
+    "CustomQRWebhookEvent",
+    "CustomQRRefund",
+    "CustomQRSettlement",
+    "CustomQRReconciliation",
+    "CustomQRPaymentAuditLog",
     "Supplier",
     "InventoryItem",
     "InventoryAuditLog",

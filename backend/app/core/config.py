@@ -85,6 +85,30 @@ class Settings(BaseSettings):
     RAZORPAY_WEBHOOK_SECRET: str = ""
     RAZORPAY_TEST_MODE: bool = True
 
+    # Custom Dynamic UPI QR Payment System (completely independent of Razorpay)
+    CUSTOM_QR_ENABLED: bool = False
+    CUSTOM_QR_ENVIRONMENT: str = "sandbox"  # sandbox | live
+    CUSTOM_QR_PROVIDER_NAME: str = "unconfigured"
+    CUSTOM_QR_MERCHANT_ID: str = ""
+    CUSTOM_QR_CLIENT_ID: str = ""
+    CUSTOM_QR_CLIENT_SECRET: str = ""
+    CUSTOM_QR_API_KEY: str = ""
+    CUSTOM_QR_API_SECRET: str = ""
+    CUSTOM_QR_WEBHOOK_SECRET: str = ""
+    CUSTOM_QR_SIGNING_KEY: str = ""
+    CUSTOM_QR_API_BASE_URL: str = ""
+    CUSTOM_QR_CREATE_ENDPOINT: str = ""
+    CUSTOM_QR_STATUS_ENDPOINT: str = ""
+    CUSTOM_QR_REFUND_ENDPOINT: str = ""
+    CUSTOM_QR_WEBHOOK_URL: str = ""
+    CUSTOM_QR_CURRENCY: str = "INR"
+    CUSTOM_QR_COUNTRY: str = "IN"
+    CUSTOM_QR_QR_EXPIRY_MINUTES: int = 10
+    CUSTOM_QR_HTTP_TIMEOUT_SECONDS: float = 15.0
+    CUSTOM_QR_SUPPORTS_REFUNDS: bool = False
+    CUSTOM_QR_SUPPORTS_SINGLE_USE: bool = True
+    CUSTOM_QR_ALLOW_MOCK: bool = False
+
     EMAIL_PROVIDER: str = ""
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587

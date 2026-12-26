@@ -20,6 +20,7 @@ from sqlalchemy import text
 
 from app.api.owner.routes import router as owner_router
 from app.api.router import api_router
+from app.payments.routes.custom_qr_routes import custom_qr_webhook_router
 from app.core.cache import cache_manager
 from app.core.config import settings
 from app.core.database import SessionLocal, dispose_engine, engine, get_pool_stats, is_serverless_runtime
@@ -159,6 +160,8 @@ def create_app() -> FastAPI:
             "X-Print-Agent-Id",
             "X-Print-Agent-Token",
             "X-Razorpay-Signature",
+            "X-Custom-QR-Signature",
+            "X-Webhook-Signature",
             "X-Cron-Secret",
         ],
         expose_headers=["X-Request-ID", "X-Response-Time-Ms", "ETag", "Content-Disposition"],
@@ -166,6 +169,7 @@ def create_app() -> FastAPI:
 
     app.include_router(api_router, prefix=settings.API_PREFIX)
     app.include_router(owner_router)
+    app.include_router(custom_qr_webhook_router)
 
     @app.get("/health", tags=["Health"])
     def health(response: Response):

@@ -71,6 +71,18 @@ def _schema_needs_sync(insp) -> bool:
         return True
     if not insp.has_table("daily_sequence_counters") or not insp.has_table("daily_token_counters"):
         return True
+    for cqr_tbl in (
+        "custom_qr_payments",
+        "custom_qr_payment_attempts",
+        "custom_qr_transactions",
+        "custom_qr_webhook_events",
+        "custom_qr_refunds",
+        "custom_qr_settlements",
+        "custom_qr_reconciliations",
+        "custom_qr_payment_audit_logs",
+    ):
+        if not insp.has_table(cqr_tbl):
+            return True
     p_cols = {c["name"] for c in insp.get_columns("printer_devices")}
     if "last_successful_print_at" not in p_cols or "hardware_flags" not in p_cols:
         return True
@@ -202,6 +214,16 @@ def _ensure_indexes(conn: Connection, statements: Iterable[str]) -> None:
 
 def _apply_idempotent_ddl(target_engine: Engine) -> None:
     from app.models.campus_ops import AutomationEvent
+    from app.models.custom_qr import (
+        CustomQRPayment,
+        CustomQRPaymentAttempt,
+        CustomQRPaymentAuditLog,
+        CustomQRReconciliation,
+        CustomQRRefund,
+        CustomQRSettlement,
+        CustomQRTransaction,
+        CustomQRWebhookEvent,
+    )
     from app.models.order import DailySequenceCounter
     from app.models.payment import DailyTokenCounter, PrintAttempt, PrinterDevice
     from app.models.system import LocalTransactionJournal
@@ -217,6 +239,14 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
     LocalTransactionJournal.__table__.create(bind=target_engine, checkfirst=True)
     DailySequenceCounter.__table__.create(bind=target_engine, checkfirst=True)
     DailyTokenCounter.__table__.create(bind=target_engine, checkfirst=True)
+    CustomQRPayment.__table__.create(bind=target_engine, checkfirst=True)
+    CustomQRPaymentAttempt.__table__.create(bind=target_engine, checkfirst=True)
+    CustomQRTransaction.__table__.create(bind=target_engine, checkfirst=True)
+    CustomQRWebhookEvent.__table__.create(bind=target_engine, checkfirst=True)
+    CustomQRRefund.__table__.create(bind=target_engine, checkfirst=True)
+    CustomQRSettlement.__table__.create(bind=target_engine, checkfirst=True)
+    CustomQRReconciliation.__table__.create(bind=target_engine, checkfirst=True)
+    CustomQRPaymentAuditLog.__table__.create(bind=target_engine, checkfirst=True)
 
     with target_engine.begin() as conn:
         if dialect == "postgresql":
