@@ -1,0 +1,53 @@
+# Temporary free Docker backend hosting blueprint for Render (no credit card required).
+# Keeps the existing Neon PostgreSQL database, Argon2id logins, MFA, and Razorpay integration unchanged.
+# Once deployed, set BACKEND_ORIGIN in wrangler.jsonc to your new https://<service>.onrender.com URL.
+
+services:
+  - type: web
+    name: collegebites-api
+    runtime: docker
+    plan: free
+    region: singapore
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: RAZORPAY_TEST_MODE
+        value: "false"
+      - key: REDIS_URL
+        value: memory://
+      - key: UVICORN_WORKERS
+        value: "1"
+      - key: DB_POOL_SIZE
+        value: "4"
+      - key: DB_MAX_OVERFLOW
+        value: "6"
+      - key: ANYIO_THREADPOOL_TOKENS
+        value: "40"
+      - key: LOG_FORMAT
+        value: json
+      - key: PUBLIC_BASE_URL
+        value: https://collegebites.purnasai1807.workers.dev
+      - key: CORS_ORIGINS
+        value: https://collegebites.purnasai1807.workers.dev,https://collegebites.pages.dev,http://localhost:5173
+      - key: DATABASE_URL
+        sync: false
+      - key: DATABASE_URL_UNPOOLED
+        sync: false
+      - key: SECRET_KEY
+        sync: false
+      - key: QR_SIGNING_SECRET
+        sync: false
+      - key: CRON_SECRET
+        sync: false
+      - key: BACKUP_ENCRYPTION_KEY
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
