@@ -8,6 +8,8 @@ export interface User {
   is_verified: boolean;
   must_change_password?: boolean;
   password_changed_at?: string | null;
+  mfa_enabled?: boolean;
+  mfa_required?: boolean;
   last_login_at?: string | null;
   roles: string[];
   permissions: string[];

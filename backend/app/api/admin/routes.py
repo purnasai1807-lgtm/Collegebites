@@ -330,6 +330,8 @@ def list_users(
             is_verified=u.is_verified,
             must_change_password=bool(getattr(u, "must_change_password", False)),
             password_changed_at=getattr(u, "password_changed_at", None),
+            mfa_enabled=bool(getattr(u, "mfa_enabled", False)),
+            mfa_required=bool(getattr(u, "mfa_required", False) or ("super_admin" in rbac_map[u.id][0]) or ("COLLEGE_OWNER" in rbac_map[u.id][0])),
             last_login_at=getattr(u, "last_login_at", None),
             roles=sorted(rbac_map[u.id][0]),
             permissions=sorted(rbac_map[u.id][1]),
@@ -392,6 +394,8 @@ def list_college_owners(
             is_verified=u.is_verified,
             must_change_password=bool(getattr(u, "must_change_password", False)),
             password_changed_at=getattr(u, "password_changed_at", None),
+            mfa_enabled=bool(getattr(u, "mfa_enabled", False)),
+            mfa_required=bool(getattr(u, "mfa_required", False) or ("super_admin" in rbac_map[u.id][0]) or ("COLLEGE_OWNER" in rbac_map[u.id][0])),
             last_login_at=getattr(u, "last_login_at", None),
             roles=sorted(rbac_map[u.id][0]),
             permissions=sorted(rbac_map[u.id][1]),
@@ -553,6 +557,16 @@ def admin_revoke_user_sessions(
         db, user_id, principal.user.id, client_ip_from_request(request)
     )
     return {"revoked_sessions": count}
+
+
+@router.post("/users/{user_id}/mfa/reset", response_model=UserOut)
+def admin_reset_mfa(
+    user_id: UUID,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_roles(ROLE_SUPER_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    return auth_service.admin_reset_user_mfa(db, user_id, principal.user.id, client_ip_from_request(request))
 
 
 @router.get("/users/{user_id}/login-activity")
@@ -762,6 +776,16 @@ def admin_revoke_user_sessions(
         db, user_id, principal.user.id, client_ip_from_request(request)
     )
     return {"revoked_sessions": count}
+
+
+@router.post("/users/{user_id}/mfa/reset", response_model=UserOut)
+def admin_reset_mfa(
+    user_id: UUID,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_roles(ROLE_SUPER_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    return auth_service.admin_reset_user_mfa(db, user_id, principal.user.id, client_ip_from_request(request))
 
 
 @router.get("/users/{user_id}/login-activity")

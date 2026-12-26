@@ -13,6 +13,12 @@ import { HomePage } from "./pages/customer/HomePage";
 
 // Route-level code splitting so customers on `/` do not download Admin, Recharts, or QR scanner chunks eagerly
 const AuthPage = lazy(() => import("./pages/auth/AuthPage").then((m) => ({ default: m.AuthPage })));
+const PrivatePortalLoginPage = lazy(() =>
+  import("./pages/auth/PrivatePortalLoginPage").then((m) => ({ default: m.PrivatePortalLoginPage }))
+);
+const StudentDashboardPage = lazy(() =>
+  import("./pages/customer/StudentDashboardPage").then((m) => ({ default: m.StudentDashboardPage }))
+);
 const ScanQRPage = lazy(() => import("./pages/customer/ScanQRPage").then((m) => ({ default: m.ScanQRPage })));
 const CheckoutPage = lazy(() => import("./pages/customer/CheckoutPage").then((m) => ({ default: m.CheckoutPage })));
 const OrderTrackingPage = lazy(() =>
@@ -87,7 +93,7 @@ const queryClient = new QueryClient({
 const RequireOwner: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const user = useAppStore((s) => s.user);
   if (!user) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/secure-admin-access" replace />;
   }
   const roles = user.roles || [];
   const isOwner = roles.includes("COLLEGE_OWNER") && roles.length === 1;
@@ -134,21 +140,41 @@ const OwnerSessionGuard: React.FC<{ children: React.ReactNode }> = ({ children }
   );
 };
 
-const RequireRole: React.FC<{ allowed: string[]; children: React.ReactNode }> = ({ allowed, children }) => {
+const RequireStudent: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const user = useAppStore((s) => s.user);
+  const location = useLocation();
+  if (!user) {
+    const returnTarget = `${location.pathname}${location.search}`;
+    return <Navigate to={`/login?redirect=${encodeURIComponent(returnTarget)}`} replace />;
+  }
+  const roles = user.roles || [];
+  if (roles.includes("COLLEGE_OWNER")) {
+    return <Navigate to="/owner" replace />;
+  }
+  return <>{children}</>;
+};
+
+const RequireRole: React.FC<{ allowed: string[]; children: React.ReactNode; portalPath?: string }> = ({
+  allowed,
+  children,
+  portalPath,
+}) => {
   const user = useAppStore((s) => s.user);
   const location = useLocation();
   if (!user) {
     const returnTarget = `${location.pathname}${location.search}${location.hash}`;
+    const basePortal =
+      portalPath || (location.pathname.startsWith("/admin") ? "/secure-admin-access" : "/staff-access");
     const loginHref =
-      returnTarget && returnTarget !== "/" ? `/login?redirect=${encodeURIComponent(returnTarget)}` : "/login";
+      returnTarget && returnTarget !== "/" ? `${basePortal}?redirect=${encodeURIComponent(returnTarget)}` : basePortal;
     return (
       <div className="mx-auto max-w-md px-4 py-14">
         <Card className="p-6 text-center space-y-3">
           <BrandLogo size="md" className="mx-auto" />
-          <div className="text-lg font-extrabold text-slate-900">Staff Sign-In Required</div>
-          <p className="text-xs text-slate-500">Sign in with an authorized campus staff account to access this workspace.</p>
+          <div className="text-lg font-extrabold text-slate-900">Authorized Sign-In Required</div>
+          <p className="text-xs text-slate-500">Sign in through the authorized access portal to continue.</p>
           <Link to={loginHref}>
-            <Button variant="primary" size="sm">Sign In</Button>
+            <Button variant="primary" size="sm">Go to Access Portal</Button>
           </Link>
         </Card>
       </div>
@@ -212,6 +238,25 @@ export function App() {
                   <Route path="/login" element={<AuthPage initialMode="login" />} />
                   <Route path="/register" element={<AuthPage initialMode="register" />} />
                   <Route path="/reset-password" element={<AuthPage initialMode="reset" />} />
+                  <Route
+                    path="/student"
+                    element={
+                      <RequireStudent>
+                        <StudentDashboardPage />
+                      </RequireStudent>
+                    }
+                  />
+                  <Route
+                    path="/student/dashboard"
+                    element={
+                      <RequireStudent>
+                        <StudentDashboardPage />
+                      </RequireStudent>
+                    }
+                  />
+                  {/* Private Staff & Admin Entry Points (not linked in public navigation) */}
+                  <Route path="/staff-access" element={<PrivatePortalLoginPage portal="staff" />} />
+                  <Route path="/secure-admin-access" element={<PrivatePortalLoginPage portal="admin" />} />
                   <Route path="/scan" element={<ScanQRPage />} />
                   <Route path="/scan/:code" element={<ScanQRPage />} />
                   <Route path="/checkout" element={<CheckoutPage />} />

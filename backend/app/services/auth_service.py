@@ -11,6 +11,18 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.mfa import (
+    PRIVILEGED_MFA_ROLES,
+    build_otpauth_uri,
+    consume_recovery_code,
+    create_mfa_challenge_token,
+    decode_mfa_challenge_token,
+    decrypt_mfa_secret,
+    encrypt_mfa_secret,
+    generate_recovery_codes,
+    generate_totp_secret,
+    verify_totp_code,
+)
 from app.core.permissions import (
     ALL_ROLES,
     OWNER_TOKEN_SCOPE,
@@ -123,6 +135,8 @@ def build_user_out(
         is_verified=user.is_verified,
         must_change_password=bool(getattr(user, "must_change_password", False)),
         password_changed_at=getattr(user, "password_changed_at", None),
+        mfa_enabled=bool(getattr(user, "mfa_enabled", False)),
+        mfa_required=bool(getattr(user, "mfa_required", False) or roles.intersection(PRIVILEGED_MFA_ROLES)),
         last_login_at=getattr(user, "last_login_at", None),
         roles=sorted(roles),
         permissions=sorted(perms),
@@ -275,6 +289,353 @@ def register_customer(
     return _issue_session_tokens(db, user, ip_address=ip_address)
 
 
+_STAFF_PORTAL_ROLES = frozenset(
+    {
+        "super_admin",
+        "college_admin",
+        "canteen_manager",
+        "cashier",
+        "kitchen_staff",
+        "inventory_manager",
+        "pickup_staff",
+        "food_safety_inspector",
+    }
+)
+_ADMIN_PORTAL_ROLES = frozenset({"COLLEGE_OWNER", "super_admin", "college_admin"})
+
+
+def _enforce_portal_access(
+    db: Session,
+    user: User,
+    roles: set[str],
+    portal: Optional[str],
+    ip_address: Optional[str],
+) -> None:
+    if not portal:
+        return
+    p = portal.strip().lower()
+    if p == "student":
+        if roles.intersection(_STAFF_PORTAL_ROLES) or ROLE_COLLEGE_OWNER in roles:
+            record_audit_log(
+                db,
+                action="user.portal_access_denied",
+                entity_type="user",
+                entity_id=str(user.id),
+                actor_user_id=user.id,
+                actor_role=next(iter(roles), "unknown"),
+                ip_address=ip_address,
+                details={"portal": p, "reason": "privileged_account_on_student_portal"},
+            )
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Please sign in through your private access portal.",
+            )
+    elif p == "staff":
+        if not roles.intersection(_STAFF_PORTAL_ROLES):
+            record_audit_log(
+                db,
+                action="user.portal_access_denied",
+                entity_type="user",
+                entity_id=str(user.id),
+                actor_user_id=user.id,
+                actor_role=next(iter(roles), "unknown"),
+                ip_address=ip_address,
+                details={"portal": p, "reason": "non_staff_account_on_staff_portal"},
+            )
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This login portal is restricted to authorized campus staff.",
+            )
+    elif p == "admin":
+        if not roles.intersection(_ADMIN_PORTAL_ROLES):
+            record_audit_log(
+                db,
+                action="user.portal_access_denied",
+                entity_type="user",
+                entity_id=str(user.id),
+                actor_user_id=user.id,
+                actor_role=next(iter(roles), "unknown"),
+                ip_address=ip_address,
+                details={"portal": p, "reason": "non_admin_account_on_admin_portal"},
+            )
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This login portal is restricted to authorized administrators and College Owner.",
+            )
+    elif p == "owner":
+        if roles != {ROLE_COLLEGE_OWNER}:
+            record_audit_log(
+                db,
+                action="user.portal_access_denied",
+                entity_type="user",
+                entity_id=str(user.id),
+                actor_user_id=user.id,
+                actor_role=next(iter(roles), "unknown"),
+                ip_address=ip_address,
+                details={"portal": p, "reason": "non_owner_on_owner_portal"},
+            )
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="This login is restricted to authorized College Owner accounts.",
+            )
+
+
+def _should_require_mfa(user: User, roles: set[str]) -> bool:
+    if bool(getattr(user, "mfa_enabled", False)):
+        return True
+    if bool(getattr(user, "mfa_required", False)):
+        return True
+    if settings.PRIVILEGED_MFA_REQUIRED and roles.intersection(PRIVILEGED_MFA_ROLES):
+        return True
+    return False
+
+
+def _issue_mfa_challenge_response(
+    db: Session,
+    user: User,
+    roles: set[str],
+    *,
+    portal: Optional[str],
+    token_scope: Optional[str],
+    device_info: Optional[str],
+    ip_address: Optional[str],
+) -> TokenResponse:
+    setup_required = not bool(getattr(user, "mfa_enabled", False) and getattr(user, "mfa_secret_encrypted", None))
+    purpose = "enroll" if setup_required else "verify"
+    challenge = create_mfa_challenge_token(
+        user_id=str(user.id),
+        purpose=purpose,
+        portal=portal,
+        token_scope=token_scope,
+        device_info=device_info,
+    )
+    record_audit_log(
+        db,
+        action="user.mfa_challenge_issued",
+        entity_type="user",
+        entity_id=str(user.id),
+        actor_user_id=user.id,
+        actor_role=next(iter(roles), user.user_kind),
+        ip_address=ip_address,
+        details={"purpose": purpose, "portal": portal or "default"},
+    )
+    db.commit()
+    return TokenResponse(
+        mfa_required=True,
+        mfa_setup_required=setup_required,
+        mfa_challenge_token=challenge,
+    )
+
+
+def start_mfa_enrollment(db: Session, challenge_token: str, ip_address: Optional[str] = None) -> dict:
+    try:
+        payload = decode_mfa_challenge_token(challenge_token)
+    except jwt.PyJWTError as exc:
+        raise HTTPException(status_code=401, detail="Invalid or expired MFA challenge token") from exc
+    if payload.get("purpose") != "enroll":
+        raise HTTPException(status_code=400, detail="MFA challenge token is not valid for enrollment")
+    user = db.get(User, UUID(payload["sub"]))
+    if not user or not user.is_active:
+        raise HTTPException(status_code=403, detail="Account unavailable or deactivated")
+    secret = generate_totp_secret()
+    user.mfa_pending_secret_encrypted = encrypt_mfa_secret(secret)
+    record_audit_log(
+        db,
+        action="user.mfa_enrollment_started",
+        entity_type="user",
+        entity_id=str(user.id),
+        actor_user_id=user.id,
+        ip_address=ip_address,
+    )
+    db.commit()
+    account_label = user.email or user.phone or str(user.id)
+    return {
+        "secret": secret,
+        "otpauth_uri": build_otpauth_uri(secret, account_label, issuer=settings.MFA_ISSUER),
+        "issuer": settings.MFA_ISSUER,
+        "account_email": account_label,
+    }
+
+
+def confirm_mfa_enrollment(
+    db: Session,
+    challenge_token: str,
+    code: str,
+    ip_address: Optional[str] = None,
+) -> TokenResponse:
+    try:
+        payload = decode_mfa_challenge_token(challenge_token)
+    except jwt.PyJWTError as exc:
+        raise HTTPException(status_code=401, detail="Invalid or expired MFA challenge token") from exc
+    if payload.get("purpose") != "enroll":
+        raise HTTPException(status_code=400, detail="MFA challenge token is not valid for enrollment")
+    user = db.get(User, UUID(payload["sub"]))
+    if not user or not user.is_active:
+        raise HTTPException(status_code=403, detail="Account unavailable or deactivated")
+    if not user.mfa_pending_secret_encrypted:
+        raise HTTPException(status_code=400, detail="Start MFA enrollment before confirming a code")
+    plain_secret = decrypt_mfa_secret(user.mfa_pending_secret_encrypted)
+    if not verify_totp_code(plain_secret, code, valid_window=1):
+        record_audit_log(
+            db,
+            action="user.mfa_enroll_failed",
+            entity_type="user",
+            entity_id=str(user.id),
+            actor_user_id=user.id,
+            ip_address=ip_address,
+        )
+        db.commit()
+        raise HTTPException(status_code=401, detail="Invalid 6-digit authenticator code. Please try again.")
+
+    plain_recovery, hashed_recovery = generate_recovery_codes(8)
+    now = datetime.now(timezone.utc)
+    user.mfa_secret_encrypted = user.mfa_pending_secret_encrypted
+    user.mfa_pending_secret_encrypted = None
+    user.mfa_recovery_codes_hashes = hashed_recovery
+    user.mfa_enabled = True
+    user.mfa_required = True
+    user.mfa_verified_at = now
+    roles, _, _ = load_user_roles_and_permissions(db, user.id)
+    token_scope = OWNER_TOKEN_SCOPE if roles == {ROLE_COLLEGE_OWNER} else None
+    record_audit_log(
+        db,
+        action="user.mfa_enrolled",
+        entity_type="user",
+        entity_id=str(user.id),
+        actor_user_id=user.id,
+        actor_role=next(iter(roles), user.user_kind),
+        ip_address=ip_address,
+    )
+    tok = _issue_session_tokens(
+        db,
+        user,
+        device_info=payload.get("dev"),
+        ip_address=ip_address,
+        token_scope=token_scope,
+    )
+    tok.recovery_codes = plain_recovery
+    return tok
+
+
+def verify_mfa_challenge(
+    db: Session,
+    challenge_token: str,
+    *,
+    code: Optional[str] = None,
+    recovery_code: Optional[str] = None,
+    ip_address: Optional[str] = None,
+) -> TokenResponse:
+    try:
+        payload = decode_mfa_challenge_token(challenge_token)
+    except jwt.PyJWTError as exc:
+        raise HTTPException(status_code=401, detail="Invalid or expired MFA challenge token") from exc
+    if payload.get("purpose") != "verify":
+        raise HTTPException(status_code=400, detail="MFA challenge token requires enrollment first")
+    user = db.get(User, UUID(payload["sub"]))
+    if not user or not user.is_active:
+        raise HTTPException(status_code=403, detail="Account unavailable or deactivated")
+    if not user.mfa_secret_encrypted:
+        raise HTTPException(status_code=400, detail="MFA secret is not configured; contact Super Admin to reset MFA")
+
+    used_recovery = False
+    verified = False
+    if code and code.strip():
+        plain_secret = decrypt_mfa_secret(user.mfa_secret_encrypted)
+        verified = verify_totp_code(plain_secret, code, valid_window=1)
+    elif recovery_code and recovery_code.strip():
+        ok, remaining = consume_recovery_code(user.mfa_recovery_codes_hashes, recovery_code)
+        if ok:
+            verified = True
+            used_recovery = True
+            user.mfa_recovery_codes_hashes = remaining
+
+    if not verified:
+        record_audit_log(
+            db,
+            action="user.mfa_failed",
+            entity_type="user",
+            entity_id=str(user.id),
+            actor_user_id=user.id,
+            ip_address=ip_address,
+            details={"method": "recovery_code" if recovery_code else "totp"},
+        )
+        db.commit()
+        raise HTTPException(status_code=401, detail="Invalid authenticator code or recovery code")
+
+    user.mfa_verified_at = datetime.now(timezone.utc)
+    roles, _, _ = load_user_roles_and_permissions(db, user.id)
+    token_scope = OWNER_TOKEN_SCOPE if roles == {ROLE_COLLEGE_OWNER} else None
+    record_audit_log(
+        db,
+        action="user.mfa_verified",
+        entity_type="user",
+        entity_id=str(user.id),
+        actor_user_id=user.id,
+        actor_role=next(iter(roles), user.user_kind),
+        ip_address=ip_address,
+        details={"used_recovery_code": used_recovery},
+    )
+    return _issue_session_tokens(
+        db,
+        user,
+        device_info=payload.get("dev"),
+        ip_address=ip_address,
+        token_scope=token_scope,
+    )
+
+
+def admin_reset_user_mfa(
+    db: Session,
+    target_user_id: UUID,
+    actor_user_id: UUID,
+    ip_address: Optional[str] = None,
+) -> UserOut:
+    """Super Admin MFA reset: clears secret/recovery codes and revokes all active sessions."""
+    user = db.get(User, target_user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    roles, _, _ = load_user_roles_and_permissions(db, user.id)
+    now = datetime.now(timezone.utc)
+    user.mfa_enabled = False
+    user.mfa_secret_encrypted = None
+    user.mfa_pending_secret_encrypted = None
+    user.mfa_recovery_codes_hashes = None
+    user.mfa_verified_at = None
+    user.mfa_required = bool(roles.intersection(PRIVILEGED_MFA_ROLES))
+    revoked_sessions = list(
+        db.scalars(
+            select(SessionRecord).where(SessionRecord.user_id == user.id, SessionRecord.revoked_at.is_(None))
+        ).all()
+    )
+    for sess in revoked_sessions:
+        sess.revoked_at = now
+    for tok in db.scalars(
+        select(RefreshToken).where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
+    ).all():
+        tok.revoked_at = now
+    record_audit_log(
+        db,
+        action="user.mfa_reset_by_admin",
+        entity_type="user",
+        entity_id=str(user.id),
+        actor_user_id=actor_user_id,
+        ip_address=ip_address,
+        details={"revoked_sessions": len(revoked_sessions), "mfa_still_required": user.mfa_required},
+    )
+    db.commit()
+    from app.core.cache import invalidate_auth_session, invalidate_auth_user
+
+    invalidate_auth_user(user.id)
+    for sess in revoked_sessions:
+        invalidate_auth_session(sess.id)
+    db.refresh(user)
+    return build_user_out(db, user)
+
+
 def login_user(db: Session, data: LoginRequest, ip_address: Optional[str] = None) -> TokenResponse:
     ident = data.identifier.strip()
     digits = "".join(ch for ch in ident if ch.isdigit())
@@ -306,11 +667,22 @@ def login_user(db: Session, data: LoginRequest, ip_address: Optional[str] = None
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account is deactivated")
 
     roles, _, _ = load_user_roles_and_permissions(db, user.id)
+    _enforce_portal_access(db, user, roles, data.portal, ip_address)
     if ROLE_COLLEGE_OWNER in roles:
         if roles != {ROLE_COLLEGE_OWNER}:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="College Owner accounts cannot hold operational roles.",
+            )
+        if _should_require_mfa(user, roles):
+            return _issue_mfa_challenge_response(
+                db,
+                user,
+                roles,
+                portal=data.portal or "admin",
+                token_scope=OWNER_TOKEN_SCOPE,
+                device_info=data.device_info,
+                ip_address=ip_address,
             )
         record_audit_log(
             db,
@@ -327,6 +699,17 @@ def login_user(db: Session, data: LoginRequest, ip_address: Optional[str] = None
             device_info=data.device_info,
             ip_address=ip_address,
             token_scope=OWNER_TOKEN_SCOPE,
+        )
+
+    if _should_require_mfa(user, roles):
+        return _issue_mfa_challenge_response(
+            db,
+            user,
+            roles,
+            portal=data.portal,
+            token_scope=None,
+            device_info=data.device_info,
+            ip_address=ip_address,
         )
 
     record_audit_log(
@@ -377,6 +760,17 @@ def login_college_owner(db: Session, data: LoginRequest, ip_address: Optional[st
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="This login is restricted to authorized College Owner accounts.",
+        )
+
+    if _should_require_mfa(user, roles):
+        return _issue_mfa_challenge_response(
+            db,
+            user,
+            roles,
+            portal=data.portal or "owner",
+            token_scope=OWNER_TOKEN_SCOPE,
+            device_info=data.device_info,
+            ip_address=ip_address,
         )
 
     record_audit_log(

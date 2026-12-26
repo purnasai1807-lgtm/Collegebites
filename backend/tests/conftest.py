@@ -32,6 +32,7 @@ os.environ["TWILIO_ACCOUNT_SID"] = ""
 os.environ["TWILIO_AUTH_TOKEN"] = ""
 os.environ["TWILIO_FROM_NUMBER"] = ""
 os.environ.setdefault("RATE_LIMIT_ENABLED", "false")
+os.environ.setdefault("PRIVILEGED_MFA_REQUIRED", "false")
 
 from app.core.database import get_db  # noqa: E402
 from app.core.redis_client import get_redis_manager  # noqa: E402

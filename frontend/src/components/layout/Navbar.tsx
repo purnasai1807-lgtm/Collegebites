@@ -87,7 +87,9 @@ export const Navbar: React.FC = () => {
     location.pathname.startsWith("/display") ||
     location.pathname.startsWith("/tv") ||
     location.pathname.startsWith("/kiosk") ||
-    location.pathname.startsWith("/owner")
+    location.pathname.startsWith("/owner") ||
+    location.pathname.startsWith("/staff-access") ||
+    location.pathname.startsWith("/secure-admin-access")
   ) {
     return null;
   }
@@ -339,6 +341,15 @@ const NavbarContent: React.FC = () => {
           <Link to="/" aria-current={pathname === "/" ? "page" : undefined} className={navLinkCls(pathname === "/")}>
             Menu
           </Link>
+          {user && !opsItems.length && (
+            <Link
+              to="/student/dashboard"
+              aria-current={isActive("/student") ? "page" : undefined}
+              className={navLinkCls(isActive("/student"))}
+            >
+              Dashboard
+            </Link>
+          )}
           <Link
             to="/campus-hub"
             aria-current={isActive("/campus-hub") ? "page" : undefined}

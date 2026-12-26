@@ -1,10 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from uuid import UUID
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.http_cache import set_private_no_store
 from app.core.rate_limit import limiter
 from app.core.permissions import (
     AuthenticatedPrincipal,
@@ -15,6 +16,10 @@ from app.models.auth import SessionRecord
 from app.schemas.auth import (
     ChangePasswordRequest,
     LoginRequest,
+    MfaEnrollConfirmRequest,
+    MfaEnrollRequest,
+    MfaEnrollResponse,
+    MfaVerifyRequest,
     PasswordResetConfirmRequest,
     PasswordResetRequest,
     PasswordResetRequestResponse,
@@ -37,7 +42,8 @@ def register(payload: RegisterCustomerRequest, request: Request, db: Session = D
 
 @router.post("/login", response_model=TokenResponse)
 @limiter.limit(settings.RATE_LIMIT_AUTH_LOGIN)
-def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
+def login(payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    set_private_no_store(response)
     ip = client_ip_from_request(request)
     ua = request.headers.get("user-agent")
     security_service.assert_login_allowed(db, payload.identifier, ip_address=ip, user_agent=ua)
@@ -52,19 +58,70 @@ def login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)
             reason=str(exc.detail),
         )
         raise
-    security_service.record_login_success(
+    if res.user is not None:
+        security_service.record_login_success(
+            db,
+            res.user.id,
+            payload.identifier,
+            ip_address=ip,
+            user_agent=ua,
+        )
+    return res
+
+
+@router.post("/mfa/enroll", response_model=MfaEnrollResponse)
+@limiter.limit("10/minute")
+def mfa_enroll(payload: MfaEnrollRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    set_private_no_store(response)
+    return auth_service.start_mfa_enrollment(db, payload.mfa_challenge_token, ip_address=client_ip_from_request(request))
+
+
+@router.post("/mfa/enroll/confirm", response_model=TokenResponse)
+@limiter.limit("10/minute")
+def mfa_enroll_confirm(
+    payload: MfaEnrollConfirmRequest, request: Request, response: Response, db: Session = Depends(get_db)
+):
+    set_private_no_store(response)
+    ip = client_ip_from_request(request)
+    res = auth_service.confirm_mfa_enrollment(db, payload.mfa_challenge_token, payload.code, ip_address=ip)
+    if res.user is not None:
+        security_service.record_login_success(
+            db,
+            res.user.id,
+            res.user.email or res.user.phone or str(res.user.id),
+            ip_address=ip,
+            user_agent=request.headers.get("user-agent"),
+        )
+    return res
+
+
+@router.post("/mfa/verify", response_model=TokenResponse)
+@limiter.limit("15/minute")
+def mfa_verify(payload: MfaVerifyRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    set_private_no_store(response)
+    ip = client_ip_from_request(request)
+    res = auth_service.verify_mfa_challenge(
         db,
-        res.user.id,
-        payload.identifier,
+        payload.mfa_challenge_token,
+        code=payload.code,
+        recovery_code=payload.recovery_code,
         ip_address=ip,
-        user_agent=ua,
     )
+    if res.user is not None:
+        security_service.record_login_success(
+            db,
+            res.user.id,
+            res.user.email or res.user.phone or str(res.user.id),
+            ip_address=ip,
+            user_agent=request.headers.get("user-agent"),
+        )
     return res
 
 
 @router.post("/refresh", response_model=TokenResponse)
 @limiter.limit("30/minute")
-def refresh(payload: RefreshTokenRequest, request: Request, db: Session = Depends(get_db)):
+def refresh(payload: RefreshTokenRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    set_private_no_store(response)
     return auth_service.refresh_user_session(db, payload.refresh_token, ip_address=client_ip_from_request(request))
 
 

@@ -10,6 +10,7 @@ from sqlalchemy import (
     Index,
     Integer,
     String,
+    Text,
     UniqueConstraint,
     Uuid,
 )
@@ -66,6 +67,12 @@ class User(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     is_verified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     must_change_password: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     password_changed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    mfa_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    mfa_required: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    mfa_secret_encrypted: Mapped[Optional[str]] = mapped_column(Text)
+    mfa_pending_secret_encrypted: Mapped[Optional[str]] = mapped_column(Text)
+    mfa_recovery_codes_hashes: Mapped[Optional[list]] = mapped_column(JSON)
+    mfa_verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     last_login_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     failed_login_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     locked_until: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))

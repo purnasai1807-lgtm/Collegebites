@@ -402,6 +402,11 @@ export const OrdersUsersTab: React.FC<OrdersUsersTabProps> = ({
                     <span>{u.full_name}</span>
                     <Badge tone={u.is_active ? "green" : "red"}>{u.is_active ? "Active" : "Suspended"}</Badge>
                     {u.must_change_password && <Badge tone="amber">Reset Required</Badge>}
+                    {u.mfa_enabled ? (
+                      <Badge tone="green">MFA Active</Badge>
+                    ) : u.mfa_required ? (
+                      <Badge tone="amber">MFA Required</Badge>
+                    ) : null}
                     {(u.roles || []).map((r: string) => (
                       <Badge key={r} tone="slate">
                         {r}
@@ -513,6 +518,23 @@ export const OrdersUsersTab: React.FC<OrdersUsersTabProps> = ({
                       >
                         Revoke Sessions
                       </Button>
+                      {(u.mfa_enabled || u.mfa_required) && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={async () => {
+                            try {
+                              await api.post(`/admin/users/${u.id}/mfa/reset`);
+                              pushToast("MFA reset & active sessions revoked. User must re-enroll on next sign-in.", "info");
+                              refetchUsers();
+                            } catch (err) {
+                              pushToast(getApiError(err, "Failed to reset MFA"), "error");
+                            }
+                          }}
+                        >
+                          Reset MFA
+                        </Button>
+                      )}
                     </>
                   )}
                   <Button

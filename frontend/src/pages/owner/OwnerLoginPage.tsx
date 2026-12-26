@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, Building2, Eye, EyeOff, Lock, ShieldCheck } from "lucide-react";
 import { getApiError, ownerApi } from "../../api/client";
 import { BrandLogo } from "../../components/branding/BrandLogo";
+import { MfaChallengePanel, type MfaAuthSuccessPayload } from "../../components/auth/MfaChallengePanel";
 import { Button, Card, Input, useToast } from "../../components/ui/Primitives";
 import { useAppStore } from "../../store/useAppStore";
 import { isCollegeOwnerUser } from "./OwnerFormatters";
@@ -17,12 +18,20 @@ export const OwnerLoginPage: React.FC = () => {
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [mfaChallenge, setMfaChallenge] = useState<{ token: string; setupRequired: boolean } | null>(null);
 
   useEffect(() => {
     if (isCollegeOwnerUser(user)) {
       navigate("/owner", { replace: true });
     }
   }, [user, navigate]);
+
+  const finishOwnerLogin = (data: MfaAuthSuccessPayload) => {
+    setAuth(data.access_token, data.refresh_token, data.user);
+    setMfaChallenge(null);
+    pushToast(`Welcome, ${data.user.full_name}`, "success");
+    navigate("/owner", { replace: true });
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -32,11 +41,17 @@ export const OwnerLoginPage: React.FC = () => {
       const res = await ownerApi.post("/auth/login", {
         identifier: identifier.trim(),
         password: password.trim(),
+        portal: "owner",
         device_info: typeof navigator !== "undefined" ? `OwnerPortal:${navigator.userAgent.slice(0, 120)}` : "OwnerPortal",
       });
-      setAuth(res.data.access_token, res.data.refresh_token, res.data.user);
-      pushToast(`Welcome, ${res.data.user.full_name}`, "success");
-      navigate("/owner", { replace: true });
+      if (res.data.mfa_required && res.data.mfa_challenge_token) {
+        setMfaChallenge({
+          token: res.data.mfa_challenge_token,
+          setupRequired: Boolean(res.data.mfa_setup_required),
+        });
+        return;
+      }
+      finishOwnerLogin(res.data);
     } catch (err) {
       const msg = getApiError(err, "Unable to sign in. Please verify your owner credentials.");
       setErrorMsg(msg);
@@ -78,6 +93,17 @@ export const OwnerLoginPage: React.FC = () => {
           </div>
 
           <div className="p-6 sm:p-7">
+            {mfaChallenge ? (
+              <MfaChallengePanel
+                challengeToken={mfaChallenge.token}
+                setupRequired={mfaChallenge.setupRequired}
+                onSuccess={finishOwnerLogin}
+                onCancel={() => {
+                  setMfaChallenge(null);
+                  setPassword("");
+                }}
+              />
+            ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
                 <label htmlFor="owner-identifier" className="mb-1.5 block text-xs font-bold text-slate-700">
@@ -140,6 +166,7 @@ export const OwnerLoginPage: React.FC = () => {
                 {loading ? "Signing In..." : "Sign In to Owner Dashboard"}
               </Button>
             </form>
+            )}
 
             <div className="mt-5 flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-3 text-[11px] leading-relaxed text-slate-600">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#76010d]" />

@@ -35,6 +35,11 @@ _SENSITIVE_KEY_TOKENS = (
     "x_custom_qr_signature",
     "upi_pin",
     "otp",
+    "mfa_secret",
+    "mfa_pending_secret",
+    "mfa_challenge_token",
+    "recovery_code",
+    "totp_code",
 )
 
 _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (

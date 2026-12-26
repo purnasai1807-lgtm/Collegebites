@@ -25,7 +25,8 @@ router = APIRouter(prefix="/api/owner", tags=["College Owner Portal"])
 # -----------------------------------------------------------------------------
 @router.post("/auth/login", response_model=TokenResponse)
 @limiter.limit(settings.RATE_LIMIT_AUTH_LOGIN)
-def owner_login(payload: LoginRequest, request: Request, db: Session = Depends(get_db)):
+def owner_login(payload: LoginRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    set_private_no_store(response)
     ip = client_ip_from_request(request)
     ua = request.headers.get("user-agent")
     security_service.assert_login_allowed(db, payload.identifier, ip_address=ip, user_agent=ua)
@@ -40,13 +41,14 @@ def owner_login(payload: LoginRequest, request: Request, db: Session = Depends(g
             reason=str(exc.detail),
         )
         raise
-    security_service.record_login_success(
-        db,
-        res.user.id,
-        payload.identifier,
-        ip_address=ip,
-        user_agent=ua,
-    )
+    if res.user is not None:
+        security_service.record_login_success(
+            db,
+            res.user.id,
+            payload.identifier,
+            ip_address=ip,
+            user_agent=ua,
+        )
     return res
 
 

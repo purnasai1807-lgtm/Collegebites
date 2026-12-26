@@ -149,7 +149,19 @@ def _schema_needs_sync(insp) -> bool:
             return True
     if insp.has_table("users"):
         user_cols = {c["name"] for c in insp.get_columns("users")}
-        if "must_change_password" not in user_cols or "password_changed_at" not in user_cols:
+        if any(
+            col not in user_cols
+            for col in (
+                "must_change_password",
+                "password_changed_at",
+                "mfa_enabled",
+                "mfa_required",
+                "mfa_secret_encrypted",
+                "mfa_pending_secret_encrypted",
+                "mfa_recovery_codes_hashes",
+                "mfa_verified_at",
+            )
+        ):
             return True
     if not insp.has_table("automation_events"):
         return True
@@ -603,6 +615,12 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
             for col_name, col_def in (
                 ("must_change_password", f"BOOLEAN NOT NULL DEFAULT {bool_false}"),
                 ("password_changed_at", ts_type),
+                ("mfa_enabled", f"BOOLEAN NOT NULL DEFAULT {bool_false}"),
+                ("mfa_required", f"BOOLEAN NOT NULL DEFAULT {bool_false}"),
+                ("mfa_secret_encrypted", "TEXT"),
+                ("mfa_pending_secret_encrypted", "TEXT"),
+                ("mfa_recovery_codes_hashes", json_type),
+                ("mfa_verified_at", ts_type),
             ):
                 if col_name not in u_cols:
                     if dialect == "postgresql":

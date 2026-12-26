@@ -71,13 +71,17 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
     else if (roles.includes("cashier")) navigate("/cashier");
     else if (roles.includes("pickup_staff")) navigate("/pickup");
     else if (roles.includes("inventory_manager")) navigate("/inventory");
-    else navigate("/");
+    else navigate("/student/dashboard");
   };
 
   const doLogin = async (idVal: string, pwVal: string, redirectPath?: string) => {
     setLoading(true);
     try {
-      const res = await api.post("/auth/login", { identifier: idVal.trim(), password: pwVal.trim() });
+      const res = await api.post("/auth/login", {
+        identifier: idVal.trim(),
+        password: pwVal.trim(),
+        portal: "student",
+      });
       setAuth(res.data.access_token, res.data.refresh_token, res.data.user);
       pushToast(`Welcome back, ${res.data.user.full_name}!`, "success");
       routeAfterAuth(res.data.user.roles || [], redirectPath);
@@ -106,8 +110,8 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
         referral_code: referralCode.trim() || null,
       });
       setAuth(res.data.access_token, res.data.refresh_token, res.data.user);
-      pushToast("Account created! Happy ordering.", "success");
-      navigate("/");
+      pushToast("Account created! Welcome to your Student Dashboard.", "success");
+      navigate("/student/dashboard");
     } catch (err) {
       pushToast(getApiError(err, "Registration failed"), "error");
     } finally {
@@ -123,9 +127,9 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
             <BrandLogo size="md" />
             <div>
               <h1 className="text-xl font-extrabold text-slate-900">
-                {mode === "login" ? "Sign in to CollegeBites" : "Create Universal Account"}
+                {mode === "login" ? "Student Sign In" : "Student Registration"}
               </h1>
-              <p className="text-xs text-slate-500">Secure password authentication for students, staff, admins &amp; college owner</p>
+              <p className="text-xs text-slate-500">Order food, make verified payments &amp; track your pickup tokens</p>
             </div>
           </div>
 
