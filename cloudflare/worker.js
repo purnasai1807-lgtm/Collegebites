@@ -1,4 +1,4 @@
-const DEFAULT_BACKEND_ORIGIN = "https://collegebites-smart-campus.vercel.app";
+const DEFAULT_BACKEND_ORIGIN = "https://collegebites-api.onrender.com";
 
 const isBackendPath = (path) =>
   path === "/health" ||

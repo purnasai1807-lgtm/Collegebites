@@ -1,4 +1,4 @@
-const DEFAULT_BACKEND_ORIGIN = "https://collegebites-smart-campus.vercel.app";
+const DEFAULT_BACKEND_ORIGIN = "https://collegebites-api.onrender.com";
 
 export async function proxyToBackend(context) {
   const { request, env } = context;
