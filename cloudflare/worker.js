@@ -44,6 +44,22 @@ export default {
       redirect: "manual",
     });
 
+    if (upstreamResponse.status === 402) {
+      return new Response(
+        JSON.stringify({
+          detail:
+            "Upstream backend deployment is disabled by hosting provider (HTTP 402). Connect a live BACKEND_ORIGIN (e.g. Render/Railway) to restore API access.",
+        }),
+        {
+          status: 503,
+          headers: {
+            "content-type": "application/json; charset=utf-8",
+            "cache-control": "no-store",
+          },
+        }
+      );
+    }
+
     const responseHeaders = new Headers(upstreamResponse.headers);
     const allowOrigin = responseHeaders.get("access-control-allow-origin");
     if (rewrittenSameOrigin && allowOrigin === backendOrigin) {
