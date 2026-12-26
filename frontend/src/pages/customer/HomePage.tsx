@@ -51,30 +51,37 @@ export const HomePage: React.FC = () => {
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState("");
 
-  const { data: canteens = [] } = useQuery<Canteen[]>({
+  const { data: rawCanteens = [] } = useQuery<Canteen[]>({
     queryKey: ["canteens"],
-    queryFn: () => fetchWithOfflineCache("canteens", async () => (await api.get("/canteens")).data),
+    queryFn: () =>
+      fetchWithOfflineCache("canteens", async () => {
+        const data = (await api.get("/canteens")).data;
+        return Array.isArray(data) ? data : [];
+      }),
     staleTime: 30_000,
     refetchInterval: isOnline ? 60_000 : false,
     refetchIntervalInBackground: false,
   });
+  const canteens = Array.isArray(rawCanteens) ? rawCanteens : [];
 
   const activeCanteen = useMemo(
     () => canteens.find((c) => c.id === selectedCanteenId) || canteens[0],
     [canteens, selectedCanteenId]
   );
 
-  const { data: categories = [] } = useQuery<FoodCategory[]>({
+  const { data: rawCategories = [] } = useQuery<FoodCategory[]>({
     queryKey: ["categories", activeCanteen?.id],
     enabled: Boolean(activeCanteen?.id),
     queryFn: () =>
-      fetchWithOfflineCache(`categories:${activeCanteen!.id}`, async () =>
-        (await api.get(`/menus/canteens/${activeCanteen!.id}/categories`)).data
-      ),
+      fetchWithOfflineCache(`categories:${activeCanteen!.id}`, async () => {
+        const data = (await api.get(`/menus/canteens/${activeCanteen!.id}/categories`)).data;
+        return Array.isArray(data) ? data : [];
+      }),
     staleTime: 180_000,
     refetchInterval: isOnline ? 300_000 : false,
     refetchIntervalInBackground: false,
   });
+  const categories = Array.isArray(rawCategories) ? rawCategories : [];
 
   // Honor QR deep-link query params (?canteen=<slug|id>&category=<id|slug>#menu) and /canteen/:canteenSlug
   useEffect(() => {

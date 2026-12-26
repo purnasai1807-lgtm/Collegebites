@@ -35,10 +35,14 @@ export const CheckoutPage: React.FC = () => {
     queryFn: async () => (await api.get("/canteens/college")).data,
   });
 
-  const { data: canteens = [] } = useQuery<Canteen[]>({
+  const { data: rawCanteens = [] } = useQuery<Canteen[]>({
     queryKey: ["canteens"],
-    queryFn: async () => (await api.get("/canteens")).data,
+    queryFn: async () => {
+      const data = (await api.get("/canteens")).data;
+      return Array.isArray(data) ? data : [];
+    },
   });
+  const canteens = Array.isArray(rawCanteens) ? rawCanteens : [];
 
   const activeCanteen = useMemo(
     () => canteens.find((c) => c.id === selectedCanteenId) || canteens[0],

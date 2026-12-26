@@ -206,10 +206,14 @@ export async function fetchWithOfflineCache<T>(
   }
   try {
     const live = await fetcher();
+    if (typeof live === "string" && /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(live)) {
+      throw new Error("Refusing to cache HTML response for API cache key");
+    }
     saveOfflineCache(cacheKey, live);
     return live;
   } catch (err) {
-    if (isNetworkOfflineError(err)) {
+    const isHtmlErr = Boolean((err as { isHtmlFallback?: boolean } | null)?.isHtmlFallback);
+    if (isNetworkOfflineError(err) || isHtmlErr) {
       const cached = readOfflineCache<T>(cacheKey);
       if (cached) {
         return cached.data;

@@ -162,11 +162,15 @@ const NavbarContent: React.FC = () => {
     queryFn: async () => (await api.get("/canteens/college")).data,
   });
 
-  const { data: canteens = [] } = useQuery<Canteen[]>({
+  const { data: rawCanteens = [] } = useQuery<Canteen[]>({
     queryKey: ["canteens"],
     staleTime: 15_000,
-    queryFn: async () => (await api.get("/canteens")).data,
+    queryFn: async () => {
+      const data = (await api.get("/canteens")).data;
+      return Array.isArray(data) ? data : [];
+    },
   });
+  const canteens = Array.isArray(rawCanteens) ? rawCanteens : [];
 
   const activeCanteen = canteens.find((c) => c.id === selectedCanteenId) || canteens[0];
   const isStaffOrAuthRoute = /^\/(admin|command-center|kitchen|inventory|pickup|food-safety|assistant|staff|token-board|cashier|login|register|reset-password)/.test(

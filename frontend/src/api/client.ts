@@ -34,8 +34,24 @@ api.interceptors.request.use((config) => {
 
 let refreshingPromise: Promise<string | null> | null = null;
 
+function rejectIfHtmlResponse(res: { data?: unknown; headers?: Record<string, unknown>; config?: { url?: string } }) {
+  const ct = String(res.headers?.["content-type"] || res.headers?.["Content-Type"] || "").toLowerCase();
+  const isHtmlBody =
+    typeof res.data === "string" && /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(res.data);
+  if (ct.includes("text/html") || isHtmlBody) {
+    const err = new Error(
+      "API backend returned HTML instead of JSON. The backend service may be unavailable or misrouted."
+    ) as Error & { isHtmlFallback?: boolean; url?: string };
+    err.isHtmlFallback = true;
+    err.url = res.config?.url;
+    throw err;
+  }
+  return res;
+}
+
 api.interceptors.response.use(
   (res) => {
+    rejectIfHtmlResponse(res);
     const off = useOfflineStore.getState();
     if (!off.isOnline || off.networkState !== "online") {
       off.setNetworkStatus(true, "online");
@@ -99,6 +115,7 @@ api.interceptors.response.use(
 
 ownerApi.interceptors.response.use(
   (res) => {
+    rejectIfHtmlResponse(res);
     const off = useOfflineStore.getState();
     if (!off.isOnline || off.networkState !== "online") {
       off.setNetworkStatus(true, "online");
