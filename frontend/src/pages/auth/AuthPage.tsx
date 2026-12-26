@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { ShieldCheck, Sparkles } from "lucide-react";
 import { api, getApiError } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
@@ -144,13 +144,9 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
             <BrandLogo size="md" />
             <div>
               <h1 className="text-xl font-extrabold text-slate-900">
-                {mode === "login" ? "Sign In" : "Student Registration"}
+                {mode === "login" ? "Sign in to CollegeBites" : "Create Account"}
               </h1>
-              <p className="text-xs text-slate-500">
-                {mode === "login"
-                  ? "Sign in with any Student, Staff, Admin, or Owner account"
-                  : "Order food, make verified payments & track your pickup tokens"}
-              </p>
+              <p className="text-xs text-slate-500">Order food, make verified payments &amp; track your pickup tokens</p>
             </div>
           </div>
 
@@ -343,30 +339,6 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
 
           <div className="mt-5 rounded-xl border border-[#76010d]/20 bg-[#fdf8f0] p-3 text-xs text-[#380106]">
             <strong>Visiting campus?</strong> You can skip login and order directly as a <strong>Guest</strong> at checkout with Razorpay payment and your signed QR pickup token.
-          </div>
-
-          <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
-            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">All Login Portals</div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
-              <Link
-                to="/staff-access"
-                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-center font-bold text-slate-800 hover:border-[#76010d] hover:text-[#76010d]"
-              >
-                Staff Portal
-              </Link>
-              <Link
-                to="/secure-admin-access"
-                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-center font-bold text-slate-800 hover:border-[#76010d] hover:text-[#76010d]"
-              >
-                Admin Portal
-              </Link>
-              <Link
-                to="/owner/login"
-                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-center font-bold text-slate-800 hover:border-[#76010d] hover:text-[#76010d]"
-              >
-                Owner Login
-              </Link>
-            </div>
           </div>
         </Card>
 
