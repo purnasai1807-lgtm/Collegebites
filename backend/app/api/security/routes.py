@@ -25,6 +25,12 @@ class AlertResolveIn(BaseModel):
     notes: Optional[str] = Field(default=None, max_length=500)
 
 
+class EmergencyRevokeIn(BaseModel):
+    confirmation_phrase: str = Field(min_length=5, max_length=80)
+    keep_current_session: bool = True
+    reason: Optional[str] = Field(default=None, max_length=300)
+
+
 @router.get("/dashboard")
 def get_security_dashboard(
     canteen_id: Optional[UUID] = Query(default=None),
@@ -168,4 +174,23 @@ def search_audit_logs(
         end_date=end_date,
         limit=limit,
         offset=offset,
+    )
+
+
+@router.post("/emergency/revoke-all-sessions")
+def emergency_revoke_sessions(
+    payload: EmergencyRevokeIn,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_roles(ROLE_SUPER_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    if not principal.has_role(ROLE_SUPER_ADMIN):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only Super Admin may trigger emergency revocation")
+    return security_service.emergency_revoke_all_sessions(
+        db,
+        actor_user_id=principal.user.id,
+        keep_session_id=principal.session_id if payload.keep_current_session else None,
+        confirmation_phrase=payload.confirmation_phrase,
+        reason=payload.reason,
+        ip_address=client_ip_from_request(request),
     )

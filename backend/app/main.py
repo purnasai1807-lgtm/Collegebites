@@ -25,7 +25,7 @@ from app.core.cache import cache_manager
 from app.core.config import settings
 from app.core.database import SessionLocal, dispose_engine, engine, get_pool_stats, is_serverless_runtime
 from app.core.schema_sync import ensure_production_schema, verify_production_schema
-from app.core.logging import setup_logging
+from app.core.logging import redact_secrets_in_text, request_id_ctx, setup_logging
 from app.core.observability import RequestObservabilityMiddleware
 from app.core.rate_limit import PureASGIRateLimitMiddleware, limiter
 from app.core.redis_client import get_redis_health_status
@@ -132,6 +132,21 @@ def create_app() -> FastAPI:
     )
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+    @app.exception_handler(Exception)
+    async def _safe_unhandled_exception_handler(_request, exc: Exception):
+        rid = request_id_ctx.get()
+        perf_logger.error(
+            "Unhandled server exception [req=%s] %s: %s",
+            rid,
+            type(exc).__name__,
+            redact_secrets_in_text(str(exc)),
+        )
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error", "request_id": rid},
+            headers={"Cache-Control": "private, no-store", "X-Request-ID": rid},
+        )
 
     # Vercel Edge automatically applies Brotli/GZip compression; skip duplicate Python CPU compression on Vercel.
     # Cloudflare compresses at the edge too, and GZip here would buffer SSE streams.

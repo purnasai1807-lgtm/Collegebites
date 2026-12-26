@@ -6,8 +6,9 @@ import { Badge, Button, Card, Input, Select, useToast } from "../../../component
 
 export const SecurityMonitorPanel: React.FC<{
   isCollegeAdmin: boolean;
+  isSuperAdmin?: boolean;
   activeCanteenId: string;
-}> = ({ isCollegeAdmin, activeCanteenId }) => {
+}> = ({ isCollegeAdmin, isSuperAdmin = false, activeCanteenId }) => {
   const { pushToast } = useToast();
   const [subTab, setSubTab] = useState<"alerts" | "qr" | "logins" | "audit">("alerts");
   const [alertStatus, setAlertStatus] = useState<string>("open");
@@ -17,6 +18,9 @@ export const SecurityMonitorPanel: React.FC<{
   const [auditSearch, setAuditSearch] = useState<string>("");
   const [auditIp, setAuditIp] = useState<string>("");
   const [auditAction, setAuditAction] = useState<string>("");
+  const [revokePhrase, setRevokePhrase] = useState<string>("");
+  const [revokeReason, setRevokeReason] = useState<string>("");
+  const [revokingAll, setRevokingAll] = useState(false);
 
   const canteenQuery = !isCollegeAdmin && activeCanteenId ? `canteen_id=${activeCanteenId}` : "";
 
@@ -102,6 +106,85 @@ export const SecurityMonitorPanel: React.FC<{
           <div className="mt-1 text-2xl font-black text-rose-700">{dash?.duplicate_handover_24h ?? 0}</div>
         </Card>
       </div>
+
+      {isCollegeAdmin && (
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <Card className="p-4">
+            <div className="text-xs font-semibold text-slate-500">Active Sessions</div>
+            <div className="mt-1 text-xl font-black text-slate-900">{dash?.active_sessions_count ?? 0}</div>
+          </Card>
+          <Card className="p-4">
+            <div className="text-xs font-semibold text-slate-500">Successful Logins (24h)</div>
+            <div className="mt-1 text-xl font-black text-emerald-700">{dash?.successful_logins_24h ?? 0}</div>
+          </Card>
+          <Card className="p-4">
+            <div className="text-xs font-semibold text-slate-500">Payment / Webhook Errors (24h)</div>
+            <div className="mt-1 text-xl font-black text-amber-700">{dash?.payment_errors_24h ?? dash?.webhook_failures_24h ?? 0}</div>
+          </Card>
+          <Card className="p-4">
+            <div className="text-xs font-semibold text-slate-500">Privileged Changes (24h)</div>
+            <div className="mt-1 text-xl font-black text-indigo-700">{dash?.privileged_changes_24h ?? 0}</div>
+          </Card>
+        </div>
+      )}
+
+      {isSuperAdmin && (
+        <Card className="border-rose-200 bg-rose-50/70 p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-bold text-rose-900 flex items-center gap-2">
+                <ShieldAlert className="h-4 w-4" /> Incident Response: Emergency Session Revocation
+              </div>
+              <p className="text-xs text-rose-800/90 mt-0.5">
+                Immediately invalidates all other active JWT sessions and refresh tokens across the platform. Type{" "}
+                <span className="font-mono font-bold">REVOKE ALL SESSIONS</span> to confirm.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              value={revokePhrase}
+              onChange={(e) => setRevokePhrase(e.target.value)}
+              placeholder="REVOKE ALL SESSIONS"
+              className="w-56 bg-white font-mono text-xs"
+            />
+            <Input
+              value={revokeReason}
+              onChange={(e) => setRevokeReason(e.target.value)}
+              placeholder="Incident reason (optional)..."
+              className="w-64 bg-white text-xs"
+            />
+            <Button
+              size="sm"
+              variant="danger"
+              disabled={revokingAll || revokePhrase.trim() !== "REVOKE ALL SESSIONS"}
+              onClick={async () => {
+                setRevokingAll(true);
+                try {
+                  const res = await api.post("/security/emergency/revoke-all-sessions", {
+                    confirmation_phrase: revokePhrase.trim(),
+                    keep_current_session: true,
+                    reason: revokeReason.trim() || undefined,
+                  });
+                  pushToast(
+                    `Revoked ${res.data.revoked_sessions} session(s) and ${res.data.revoked_refresh_tokens} refresh token(s)`,
+                    "success",
+                  );
+                  setRevokePhrase("");
+                  setRevokeReason("");
+                  refreshAll();
+                } catch (err) {
+                  pushToast(getApiError(err), "error");
+                } finally {
+                  setRevokingAll(false);
+                }
+              }}
+            >
+              {revokingAll ? "Revoking..." : "Revoke All Other Sessions"}
+            </Button>
+          </div>
+        </Card>
+      )}
 
       {isCollegeAdmin && (dash?.locked_accounts?.length ?? 0) > 0 && (
         <Card className="border-red-200 bg-red-50/70 p-4 space-y-2">

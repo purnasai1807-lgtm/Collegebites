@@ -4,6 +4,7 @@ from typing import Any, Optional
 import httpx
 
 from app.core.config import settings
+from app.core.url_safety import validate_safe_outbound_url
 
 logger = logging.getLogger("collegebites.sms")
 
@@ -42,11 +43,21 @@ def send_sms_or_whatsapp(phone: str, message: str, channel: str = "sms") -> tupl
             return False, f"twilio_error:{type(exc).__name__}"
 
     if provider == "webhook":
-        if not settings.SMS_WEBHOOK_URL.strip():
+        raw_webhook = settings.SMS_WEBHOOK_URL.strip()
+        if not raw_webhook:
             return False, "sms_webhook_missing"
+        try:
+            safe_url = validate_safe_outbound_url(
+                raw_webhook,
+                require_https=settings.is_production,
+                resolve_dns=True,
+            )
+        except ValueError as exc:
+            logger.warning("Blocked unsafe SMS webhook URL: %s", exc)
+            return False, "sms_webhook_unsafe_url"
         payload: dict[str, Any] = {"channel": channel, "to": phone, "message": message}
         try:
-            resp = httpx.post(settings.SMS_WEBHOOK_URL.strip(), json=payload, timeout=10.0)
+            resp = httpx.post(safe_url, json=payload, timeout=10.0, follow_redirects=False)
             resp.raise_for_status()
             return True, "dispatched_webhook"
         except httpx.HTTPError as exc:

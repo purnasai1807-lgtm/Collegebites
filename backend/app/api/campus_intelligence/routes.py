@@ -219,11 +219,19 @@ async def import_timetable(
 ):
     if canteen_id:
         enforce_canteen_scope(principal, canteen_id)
-    raw = await file.read()
+    max_bytes = 2 * 1024 * 1024
+    raw = await file.read(max_bytes + 1)
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded timetable file is empty")
+    if len(raw) > max_bytes:
+        raise HTTPException(status_code=400, detail="Timetable file exceeds maximum allowed size of 2 MB")
+    filename = file.filename or "timetable.csv"
+    if not filename.lower().endswith((".csv", ".txt", ".xlsx")):
+        raise HTTPException(status_code=400, detail="Unsupported timetable format; allowed: .csv, .txt, .xlsx")
     return campus_intelligence_service.import_academic_timetable(
         db,
         file_bytes=raw,
-        filename=file.filename or "timetable.csv",
+        filename=filename,
         canteen_id=canteen_id,
         academic_term=academic_term,
         actor_user_id=principal.user.id,
@@ -239,8 +247,9 @@ def get_timetables(
     principal: AuthenticatedPrincipal = Depends(require_roles(*OPS_VIEW_ROLES)),
     db: Session = Depends(get_db),
 ):
+    eff_cid = scoped_canteen_for_principal(principal, canteen_id) if not principal.has_role(ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN) else canteen_id
     return campus_intelligence_service.list_timetable_slots(
-        db, canteen_id=canteen_id, day_of_week=day_of_week, limit=limit, offset=offset
+        db, canteen_id=eff_cid, day_of_week=day_of_week, limit=limit, offset=offset
     )
 
 

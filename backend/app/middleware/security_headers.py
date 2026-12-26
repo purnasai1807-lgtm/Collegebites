@@ -10,9 +10,12 @@ class SecurityHeadersMiddleware:
 
     _STATIC_HEADERS: tuple[tuple[bytes, bytes], ...] = (
         (b"x-content-type-options", b"nosniff"),
-        (b"x-frame-options", b"SAMEORIGIN"),
+        (b"x-frame-options", b"DENY"),
         (b"referrer-policy", b"strict-origin-when-cross-origin"),
         (b"permissions-policy", b"camera=(self), microphone=(), geolocation=()"),
+        (b"x-permitted-cross-domain-policies", b"none"),
+        (b"cross-origin-opener-policy", b"same-origin-allow-popups"),
+        (b"cross-origin-resource-policy", b"same-site"),
     )
     _API_CSP_HEADER: tuple[bytes, bytes] = (
         b"content-security-policy",

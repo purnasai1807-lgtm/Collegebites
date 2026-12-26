@@ -513,6 +513,10 @@ def restore_backup(
 
         with dest_engine.begin() as conn:
             if target_schema:
+                import re as _re
+
+                if not _re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,62}", target_schema):
+                    raise ValueError(f"Invalid target schema identifier: {target_schema!r}")
                 conn.execute(text(f'SET LOCAL search_path TO "{target_schema}"'))
 
             # Delete children before parents

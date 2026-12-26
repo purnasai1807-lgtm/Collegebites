@@ -8,7 +8,8 @@ from fastapi import HTTPException, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
-from app.models.auth import User
+from app.core.cache import invalidate_auth_session
+from app.models.auth import RefreshToken, SessionRecord, User
 from app.models.college import Canteen
 from app.models.order import Order
 from app.models.payment import PickupToken, QRVerificationEvent
@@ -18,6 +19,7 @@ from app.services.audit_service import record_audit_log
 MAX_FAILED_LOGIN_ATTEMPTS = 5
 LOCKOUT_MINUTES = 15
 IP_BRUTE_THRESHOLD = 6
+EMERGENCY_REVOKE_PHRASE = "REVOKE ALL SESSIONS"
 
 
 def _as_utc(dt: Optional[datetime]) -> Optional[datetime]:
@@ -410,6 +412,85 @@ def list_security_dashboard(db: Session, *, canteen_id: Optional[UUID] = None) -
             or 0
         )
     )
+    payment_errors_24h = (
+        0
+        if canteen_id is not None
+        else (
+            db.scalar(
+                select(func.count(SecurityAlert.id)).where(
+                    SecurityAlert.alert_type.in_(
+                        (
+                            "webhook_signature_invalid",
+                            "payment_amount_mismatch",
+                            "payment_verification_failed",
+                            "custom_qr_webhook_invalid",
+                        )
+                    ),
+                    SecurityAlert.created_at >= since_24h,
+                )
+            )
+            or 0
+        )
+    )
+    unauthorized_access_24h = (
+        0
+        if canteen_id is not None
+        else (
+            db.scalar(
+                select(func.count(SecurityAlert.id)).where(
+                    SecurityAlert.alert_type.in_(("unauthorized_access", "portal_access_denied", "privilege_escalation_attempt")),
+                    SecurityAlert.created_at >= since_24h,
+                )
+            )
+            or 0
+        )
+    )
+    db_errors_24h = (
+        0
+        if canteen_id is not None
+        else (
+            db.scalar(
+                select(func.count(SystemEvent.id)).where(
+                    SystemEvent.severity.in_(("error", "critical")),
+                    SystemEvent.event_source.in_(("database", "db", "backup", "security_monitor")),
+                    SystemEvent.created_at >= since_24h,
+                )
+            )
+            or 0
+        )
+    )
+    privileged_changes_24h = (
+        0
+        if canteen_id is not None
+        else (
+            db.scalar(
+                select(func.count(AuditLog.id)).where(
+                    AuditLog.created_at >= since_24h,
+                    or_(
+                        AuditLog.action.ilike("user.role%"),
+                        AuditLog.action.ilike("admin.user_%"),
+                        AuditLog.action.ilike("security.emergency_%"),
+                        AuditLog.action.ilike("security.user_unlocked"),
+                        AuditLog.action.ilike("%.mfa_%"),
+                    ),
+                )
+            )
+            or 0
+        )
+    )
+    active_sessions_count = (
+        0
+        if canteen_id is not None
+        else (
+            db.scalar(
+                select(func.count(SessionRecord.id)).where(
+                    SessionRecord.revoked_at.is_(None),
+                    SessionRecord.expires_at > now,
+                )
+            )
+            or 0
+        )
+    )
 
     locked_users = []
     if canteen_id is None:
@@ -438,8 +519,95 @@ def list_security_dashboard(db: Session, *, canteen_id: Optional[UUID] = None) -
         "invalid_qr_24h": int(invalid_qr_24h),
         "duplicate_handover_24h": int(duplicate_handover_24h),
         "webhook_failures_24h": int(webhook_failures_24h),
+        "payment_errors_24h": int(payment_errors_24h),
+        "unauthorized_access_24h": int(unauthorized_access_24h),
+        "db_errors_24h": int(db_errors_24h),
+        "privileged_changes_24h": int(privileged_changes_24h),
+        "active_sessions_count": int(active_sessions_count),
         "locked_accounts_count": len(locked_users),
         "locked_accounts": locked_users,
+    }
+
+
+def emergency_revoke_all_sessions(
+    db: Session,
+    *,
+    actor_user_id: UUID,
+    keep_session_id: Optional[UUID] = None,
+    confirmation_phrase: str,
+    reason: Optional[str] = None,
+    ip_address: Optional[str] = None,
+) -> dict[str, Any]:
+    """Incident-response kill switch: revoke all active sessions and refresh tokens across the platform."""
+    if (confirmation_phrase or "").strip() != EMERGENCY_REVOKE_PHRASE:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f'Confirmation phrase must exactly match "{EMERGENCY_REVOKE_PHRASE}".',
+        )
+
+    now = datetime.now(timezone.utc)
+    sess_stmt = select(SessionRecord).where(SessionRecord.revoked_at.is_(None))
+    if keep_session_id is not None:
+        sess_stmt = sess_stmt.where(SessionRecord.id != keep_session_id)
+    sessions = list(db.scalars(sess_stmt).all())
+    revoked_session_ids = [s.id for s in sessions]
+    for s in sessions:
+        s.revoked_at = now
+
+    revoked_refresh_count = 0
+    if revoked_session_ids:
+        rt_rows = list(
+            db.scalars(
+                select(RefreshToken).where(
+                    RefreshToken.session_id.in_(revoked_session_ids),
+                    RefreshToken.revoked_at.is_(None),
+                )
+            ).all()
+        )
+        for rt in rt_rows:
+            rt.revoked_at = now
+        revoked_refresh_count = len(rt_rows)
+
+    clean_reason = (reason or "Emergency incident response revocation").strip()[:300]
+    create_security_alert(
+        db,
+        alert_type="emergency_session_revocation",
+        severity="critical",
+        title=f"Emergency revocation invalidated {len(revoked_session_ids)} active session(s)",
+        description=f"Super Admin initiated global session revocation. Reason: {clean_reason}",
+        user_id=actor_user_id,
+        ip_address=ip_address,
+        metadata={
+            "revoked_sessions": len(revoked_session_ids),
+            "revoked_refresh_tokens": revoked_refresh_count,
+            "kept_actor_session": keep_session_id is not None,
+        },
+        dedupe_minutes=0,
+    )
+    record_audit_log(
+        db,
+        action="security.emergency_sessions_revoked",
+        entity_type="session",
+        entity_id="ALL",
+        actor_user_id=actor_user_id,
+        ip_address=ip_address,
+        details={
+            "revoked_sessions": len(revoked_session_ids),
+            "revoked_refresh_tokens": revoked_refresh_count,
+            "kept_actor_session": keep_session_id is not None,
+            "reason": clean_reason,
+        },
+    )
+    db.commit()
+
+    for sid in revoked_session_ids:
+        invalidate_auth_session(sid)
+
+    return {
+        "revoked_sessions": len(revoked_session_ids),
+        "revoked_refresh_tokens": revoked_refresh_count,
+        "kept_current_session": keep_session_id is not None,
+        "executed_at": now.isoformat(),
     }
 
 

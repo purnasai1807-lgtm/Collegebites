@@ -558,7 +558,15 @@ async def import_csv(
     db: Session = Depends(get_db),
 ):
     enforce_canteen_scope(principal, canteen_id)
-    raw = await file.read()
+    max_csv_bytes = 2 * 1024 * 1024
+    raw = await file.read(max_csv_bytes + 1)
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded CSV file is empty")
+    if len(raw) > max_csv_bytes:
+        raise HTTPException(status_code=400, detail="CSV file exceeds maximum allowed size of 2 MB")
+    filename_low = (file.filename or "").lower()
+    if filename_low and not filename_low.endswith(".csv"):
+        raise HTTPException(status_code=400, detail="Only .csv files are allowed for menu import")
     try:
         decoded = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:

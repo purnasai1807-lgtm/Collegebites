@@ -51,6 +51,7 @@ const AdminPanelFallback = () => (
 export const AdminConsolePage: React.FC = () => {
   const { pushToast } = useToast();
   const { user, selectedCanteenId } = useAppStore();
+  const isSuperAdmin = Boolean(user?.roles?.includes("super_admin"));
   const isCollegeAdmin = Boolean(user?.roles?.some((r) => r === "super_admin" || r === "college_admin"));
   const offlinePendingCount = useOfflineStore(
     (s) => s.pendingQueue.filter((q) => q.status === "pending" || q.status === "conflict").length
@@ -655,7 +656,11 @@ export const AdminConsolePage: React.FC = () => {
 
       {tab === "security" && (
         <Suspense fallback={<AdminPanelFallback />}>
-          <SecurityMonitorPanel isCollegeAdmin={isCollegeAdmin} activeCanteenId={activeCanteenId} />
+          <SecurityMonitorPanel
+            isCollegeAdmin={isCollegeAdmin}
+            isSuperAdmin={isSuperAdmin}
+            activeCanteenId={activeCanteenId}
+          />
         </Suspense>
       )}
 
