@@ -66,18 +66,20 @@ async def lifespan(_app: FastAPI):
     ws_manager.set_loop(asyncio.get_running_loop())
     print_worker_stop = asyncio.Event()
     print_worker_task: asyncio.Task | None = None
+    startup_bg_task: asyncio.Task | None = None
     if not os.environ.get("PYTEST_CURRENT_TEST") and settings.ENVIRONMENT.lower() != "test":
         settings.validate_production_secrets()
         serverless = is_serverless_runtime()
-        if serverless:
-            verify_production_schema(engine)
-        else:
-            try:
-                ensure_production_schema(engine)
-            except Exception as exc:
-                perf_logger.warning("Startup schema synchronization failed: %s", exc)
+        is_render = bool(os.environ.get("RENDER"))
 
-        if not serverless:
+        def _run_startup_sync_and_recovery() -> None:
+            try:
+                if is_render:
+                    verify_production_schema(engine)
+                else:
+                    ensure_production_schema(engine)
+            except Exception as exc:
+                perf_logger.warning("Startup schema check/sync failed: %s", exc)
             try:
                 from app.services.event_engine_service import recover_and_process_events
 
@@ -103,6 +105,15 @@ async def lifespan(_app: FastAPI):
                         perf_logger.info("Startup print queue recovery completed: %s", prec)
             except Exception as exc:
                 perf_logger.warning("Startup print queue recovery skipped: %s", exc)
+
+        if serverless:
+            verify_production_schema(engine)
+        elif is_render:
+            # Bind $PORT immediately on Render so /health passes fast while DB checks run in background.
+            startup_bg_task = asyncio.create_task(anyio.to_thread.run_sync(_run_startup_sync_and_recovery))
+            print_worker_task = asyncio.create_task(_background_print_recovery_loop(print_worker_stop))
+        else:
+            _run_startup_sync_and_recovery()
             print_worker_task = asyncio.create_task(_background_print_recovery_loop(print_worker_stop))
     try:
         limiter_tok = anyio.to_thread.current_default_thread_limiter()
@@ -113,12 +124,13 @@ async def lifespan(_app: FastAPI):
         yield
     finally:
         print_worker_stop.set()
-        if print_worker_task is not None:
-            print_worker_task.cancel()
-            try:
-                await print_worker_task
-            except asyncio.CancelledError:
-                pass
+        for bg_task in (startup_bg_task, print_worker_task):
+            if bg_task is not None:
+                bg_task.cancel()
+                try:
+                    await bg_task
+                except asyncio.CancelledError:
+                    pass
         dispose_engine()
 
 
