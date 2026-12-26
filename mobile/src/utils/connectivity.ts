@@ -48,7 +48,7 @@ export function stripSensitiveMobileFields<T>(value: T): T {
   return value;
 }
 
-async function pingEndpoint(url: string, timeoutMs = 3000): Promise<boolean> {
+async function pingEndpoint(url: string, timeoutMs = 12000): Promise<boolean> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {

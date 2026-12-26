@@ -11,6 +11,7 @@ import { Badge, Button, Card, Input, InputPromptModal, Modal, Select, useToast }
 import { openRazorpayModal, getPublicRazorpayKeyId } from "../../utils/razorpay";
 import type { CustomQRConfigStatus } from "../../types/customQr";
 import {
+  fetchWithOfflineCache,
   flushSyncQueue,
   listOfflineOrderIntents,
   removeOfflineOrderIntent,
@@ -32,15 +33,16 @@ export const CheckoutPage: React.FC = () => {
 
   const { data: college } = useQuery<CollegeSettings>({
     queryKey: ["college-settings"],
-    queryFn: async () => (await api.get("/canteens/college")).data,
+    queryFn: () => fetchWithOfflineCache("college:settings", async () => (await api.get("/canteens/college")).data),
   });
 
   const { data: rawCanteens = [] } = useQuery<Canteen[]>({
     queryKey: ["canteens"],
-    queryFn: async () => {
-      const data = (await api.get("/canteens")).data;
-      return Array.isArray(data) ? data : [];
-    },
+    queryFn: () =>
+      fetchWithOfflineCache("canteens", async () => {
+        const data = (await api.get("/canteens")).data;
+        return Array.isArray(data) ? data : [];
+      }),
   });
   const canteens = Array.isArray(rawCanteens) ? rawCanteens : [];
 
@@ -52,15 +54,23 @@ export const CheckoutPage: React.FC = () => {
   const { data: cart, refetch: refetchCart } = useQuery<CartSummary>({
     queryKey: ["cart", activeCanteen?.id],
     enabled: Boolean(activeCanteen?.id),
-    queryFn: async () => (await api.get(`/carts?canteen_id=${activeCanteen!.id}`)).data,
+    queryFn: () =>
+      fetchWithOfflineCache(`cart:${activeCanteen!.id}`, async () =>
+        (await api.get(`/carts?canteen_id=${activeCanteen!.id}`)).data
+      ),
     refetchInterval: () => (typeof navigator !== "undefined" && navigator.onLine === false ? false : 25_000),
   });
 
-  const { data: slots = [] } = useQuery<any[]>({
+  const { data: rawSlots = [] } = useQuery<any[]>({
     queryKey: ["pickup-slots", activeCanteen?.id],
     enabled: Boolean(activeCanteen?.id),
-    queryFn: async () => (await api.get(`/orders/slots/${activeCanteen!.id}`)).data,
+    queryFn: () =>
+      fetchWithOfflineCache(`slots:${activeCanteen!.id}`, async () => {
+        const data = (await api.get(`/orders/slots/${activeCanteen!.id}`)).data;
+        return Array.isArray(data) ? data : [];
+      }),
   });
+  const slots = Array.isArray(rawSlots) ? rawSlots : [];
 
   const [slotId, setSlotId] = useState("");
   const [selectedMethod, setSelectedMethod] = useState<"razorpay" | "custom_qr">("razorpay");

@@ -7,9 +7,24 @@ export const API_BASE_URL =
   (Constants.expoConfig?.extra?.apiUrl as string | undefined) ||
   "http://127.0.0.1:8000/api/v1";
 
+export const OWNER_API_BASE_URL = `${API_BASE_URL.replace(/\/v1\/?$/, "").replace(/\/$/, "")}/owner`;
+
 export const mobileApi = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 15000,
+  timeout: 35000,
+});
+
+export const ownerMobileApi = axios.create({
+  baseURL: OWNER_API_BASE_URL,
+  timeout: 35000,
+});
+
+ownerMobileApi.interceptors.request.use((config) => {
+  const state = useMobileStore.getState();
+  if (state.accessToken) {
+    config.headers.Authorization = `Bearer ${state.accessToken}`;
+  }
+  return config;
 });
 
 export function getMobileApiError(err: unknown, fallback = "Request failed"): string {

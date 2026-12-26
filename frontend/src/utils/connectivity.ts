@@ -1,4 +1,4 @@
-import { api } from "../api/client";
+import { api, getLastApiSuccessAt } from "../api/client";
 import { useOfflineStore, type ConnectivityMode } from "../store/useOfflineStore";
 
 const DEFAULT_API_BASE = import.meta.env.VITE_API_BASE_URL || "/api/v1";
@@ -27,7 +27,7 @@ export function classifyConnectivityState(signals: {
   return "COMPLETELY_OFFLINE";
 }
 
-async function pingUrl(url: string, timeoutMs = 3000): Promise<boolean> {
+async function pingUrl(url: string, timeoutMs = 12000): Promise<boolean> {
   if (typeof fetch === "undefined") return true;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -59,6 +59,7 @@ export interface ConnectivityProbeResult {
  * 3. COMPLETELY_OFFLINE (neither cloud nor campus LAN reachable)
  */
 export async function probeConnectivityState(): Promise<ConnectivityProbeResult> {
+  const probeStartedAt = Date.now();
   const navOnline = typeof navigator === "undefined" ? true : navigator.onLine !== false;
   const host = typeof window !== "undefined" ? window.location.hostname : "";
   const runningOnLan = isPrivateLanHost(host);
@@ -68,7 +69,11 @@ export async function probeConnectivityState(): Promise<ConnectivityProbeResult>
   let localLanReachable = false;
   let activeBackendUrl = DEFAULT_API_BASE;
 
-  const primaryOk = await pingUrl(primaryPingUrl, 3000);
+  let primaryOk = await pingUrl(primaryPingUrl, 12000);
+  if (!primaryOk && navOnline) {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    primaryOk = await pingUrl(primaryPingUrl, 8000);
+  }
 
   if (runningOnLan) {
     localLanReachable = primaryOk;
@@ -92,11 +97,15 @@ export async function probeConnectivityState(): Promise<ConnectivityProbeResult>
     }
   }
 
-  const mode = classifyConnectivityState({
+  let mode = classifyConnectivityState({
     navigatorOnline: navOnline,
     cloudReachable,
     localLanReachable,
   });
+
+  if (mode === "COMPLETELY_OFFLINE" && navOnline && getLastApiSuccessAt() >= probeStartedAt - 10_000) {
+    mode = "ONLINE";
+  }
 
   // Dynamically switch Axios baseURL to local campus edge server when cloud is down and LAN is up
   if (mode === "LOCAL_NETWORK_ONLY" && LOCAL_CAMPUS_API_BASE && activeBackendUrl === LOCAL_CAMPUS_API_BASE) {

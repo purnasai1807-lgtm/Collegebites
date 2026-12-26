@@ -82,7 +82,8 @@ export function isNetworkOfflineError(err: unknown): boolean {
   if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
   if (axios.isAxiosError(err)) {
     if (!err.response) return true;
-    return err.response.status >= 502;
+    if (err.code === "ECONNABORTED") return true;
+    return err.response.status >= 500;
   }
   return false;
 }

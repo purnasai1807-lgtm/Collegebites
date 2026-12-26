@@ -144,14 +144,19 @@ export const HomePage: React.FC = () => {
     },
   });
 
-  const { data: recommended = [] } = useQuery<FoodItem[]>({
+  const { data: rawRecommended = [] } = useQuery<FoodItem[]>({
     queryKey: ["smart-recs", activeCanteen?.id],
     enabled: Boolean(activeCanteen?.id),
     staleTime: 60_000,
     refetchInterval: isOnline ? 120_000 : false,
     refetchIntervalInBackground: false,
-    queryFn: async () => (await api.get(`/kiosk/recommendations/${activeCanteen!.id}`)).data,
+    queryFn: () =>
+      fetchWithOfflineCache(`recs:${activeCanteen!.id}`, async () => {
+        const data = (await api.get(`/kiosk/recommendations/${activeCanteen!.id}`)).data;
+        return Array.isArray(data) ? data : [];
+      }),
   });
+  const recommended = Array.isArray(rawRecommended) ? rawRecommended : [];
 
   const availableRecommended = useMemo(
     () =>
@@ -161,24 +166,37 @@ export const HomePage: React.FC = () => {
     [recommended]
   );
 
-  const { data: promotions = [] } = useQuery<any[]>({
+  const { data: rawPromotions = [] } = useQuery<any[]>({
     queryKey: ["promotions", activeCanteen?.id],
     enabled: Boolean(activeCanteen?.id),
     staleTime: 120_000,
-    queryFn: async () => (await api.get(`/promotions?canteen_id=${activeCanteen!.id}`)).data,
+    queryFn: () =>
+      fetchWithOfflineCache(`promos:${activeCanteen!.id}`, async () => {
+        const data = (await api.get(`/promotions?canteen_id=${activeCanteen!.id}`)).data;
+        return Array.isArray(data) ? data : [];
+      }),
   });
+  const promotions = Array.isArray(rawPromotions) ? rawPromotions : [];
 
-  const { data: announcements = [] } = useQuery<any[]>({
+  const { data: rawAnnouncements = [] } = useQuery<any[]>({
     queryKey: ["announcements"],
     staleTime: 120_000,
-    queryFn: async () => (await api.get(`/notifications/announcements`)).data,
+    queryFn: () =>
+      fetchWithOfflineCache("announcements", async () => {
+        const data = (await api.get(`/notifications/announcements`)).data;
+        return Array.isArray(data) ? data : [];
+      }),
   });
+  const announcements = Array.isArray(rawAnnouncements) ? rawAnnouncements : [];
 
   const { data: cart } = useQuery<CartSummary>({
     queryKey: ["cart", activeCanteen?.id],
     enabled: Boolean(activeCanteen?.id),
     staleTime: 15_000,
-    queryFn: async () => (await api.get(`/carts?canteen_id=${activeCanteen!.id}`)).data,
+    queryFn: () =>
+      fetchWithOfflineCache(`cart:${activeCanteen!.id}`, async () =>
+        (await api.get(`/carts?canteen_id=${activeCanteen!.id}`)).data
+      ),
   });
 
   const { data: profile } = useQuery<any>({

@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
+import { Linking, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, TextInput, View } from "react-native";
 import { Controller, useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -56,6 +56,20 @@ export default function ProfileScreen() {
   const [busy, setBusy] = useState(false);
   const [policyModalOpen, setPolicyModalOpen] = useState(false);
 
+  // Mandatory TOTP MFA state (for COLLEGE_OWNER and super_admin)
+  const [mfaChallenge, setMfaChallenge] = useState<{ token: string; setupRequired: boolean } | null>(null);
+  const [mfaSecret, setMfaSecret] = useState("");
+  const [mfaOtpauthUri, setMfaOtpauthUri] = useState("");
+  const [mfaAccountEmail, setMfaAccountEmail] = useState("");
+  const [mfaCode, setMfaCode] = useState("");
+  const [mfaRecoveryCode, setMfaRecoveryCode] = useState("");
+  const [mfaUseRecovery, setMfaUseRecovery] = useState(false);
+  const [mfaEnrolling, setMfaEnrolling] = useState(false);
+  const [mfaRecoveryCodesShown, setMfaRecoveryCodesShown] = useState<string[] | null>(null);
+  const [mfaPendingAuth, setMfaPendingAuth] = useState<any | null>(null);
+
+  const isOwner = Boolean(user?.roles?.includes("COLLEGE_OWNER"));
+
   const {
     control: loginControl,
     handleSubmit: handleLoginSubmit,
@@ -103,62 +117,72 @@ export default function ProfileScreen() {
 
   const { data: primaryMenuItems = [] } = useQuery<any[]>({
     queryKey: ["m-primary-menu", primaryCanteenId],
-    enabled: Boolean(user && primaryCanteenId),
+    enabled: Boolean(user && !isOwner && primaryCanteenId),
     queryFn: () => menuApi.listItems(primaryCanteenId, {}),
   });
 
   const { data: mealPlans = [] } = useQuery<any[]>({
     queryKey: ["m-meal-plans"],
-    enabled: Boolean(user),
+    enabled: Boolean(user && !isOwner),
     queryFn: () => profileApi.listMealPlans(),
   });
 
   const { data: myMealSubscriptions = [], refetch: refetchMealSubs } = useQuery<any[]>({
     queryKey: ["m-my-meal-subs"],
-    enabled: Boolean(user),
+    enabled: Boolean(user && !isOwner),
     queryFn: profileApi.listMyMealSubscriptions,
   });
 
   const { data: collegeEvents = [] } = useQuery<any[]>({
     queryKey: ["m-college-events"],
-    enabled: Boolean(user),
+    enabled: Boolean(user && !isOwner),
     queryFn: profileApi.listCollegeEvents,
   });
 
   const { data: myBulkOrders = [], refetch: refetchBulkOrders } = useQuery<any[]>({
     queryKey: ["m-my-bulk-orders"],
-    enabled: Boolean(user),
+    enabled: Boolean(user && !isOwner),
     queryFn: profileApi.listMyBulkOrders,
   });
 
   const { data: profile } = useQuery<any>({
     queryKey: ["m-profile"],
-    enabled: Boolean(user),
+    enabled: Boolean(user && !isOwner),
     queryFn: profileApi.getProfile,
   });
 
   const { data: loyalty } = useQuery<any>({
     queryKey: ["m-loyalty"],
-    enabled: Boolean(user),
+    enabled: Boolean(user && !isOwner),
     queryFn: profileApi.getMyLoyalty,
   });
 
   const { data: favourites = [] } = useQuery<any[]>({
     queryKey: ["m-favourites"],
-    enabled: Boolean(user),
+    enabled: Boolean(user && !isOwner),
     queryFn: profileApi.listFavourites,
   });
 
   const { data: notifications = [], refetch: refetchNotifs } = useQuery<any[]>({
     queryKey: ["m-notifs"],
-    enabled: Boolean(user),
+    enabled: Boolean(user && !isOwner),
     queryFn: notificationsApi.listMy,
   });
 
   const { data: prefs } = useQuery<any>({
     queryKey: ["m-notif-prefs"],
-    enabled: Boolean(user),
+    enabled: Boolean(user && !isOwner),
     queryFn: notificationsApi.getPreferences,
+  });
+
+  const {
+    data: ownerOverview,
+    isLoading: ownerLoading,
+    refetch: refetchOwnerOverview,
+  } = useQuery<any>({
+    queryKey: ["m-owner-overview"],
+    enabled: isOwner,
+    queryFn: authApi.getOwnerOverview,
   });
 
   useEffect(() => {
@@ -171,6 +195,35 @@ export default function ProfileScreen() {
     }
   }, [profile]);
 
+  const finishSignedIn = async (res: any) => {
+    await setAuth(res.access_token, res.refresh_token, res.user);
+    setMfaChallenge(null);
+    setMfaRecoveryCodesShown(null);
+    setMfaPendingAuth(null);
+    setMfaSecret("");
+    setMfaOtpauthUri("");
+    setMfaCode("");
+    setMfaRecoveryCode("");
+    setMfaUseRecovery(false);
+    const signedInOwner = Boolean(res?.user?.roles?.includes("COLLEGE_OWNER"));
+    if (!signedInOwner) {
+      await registerExpoPushToken();
+    }
+  };
+
+  const resetMfaState = () => {
+    setMfaChallenge(null);
+    setMfaSecret("");
+    setMfaOtpauthUri("");
+    setMfaAccountEmail("");
+    setMfaCode("");
+    setMfaRecoveryCode("");
+    setMfaUseRecovery(false);
+    setMfaRecoveryCodesShown(null);
+    setMfaPendingAuth(null);
+    setMsg("");
+  };
+
   const onPasswordLogin = async (values: z.infer<typeof loginFormSchema>) => {
     setMsg("");
     setBusy(true);
@@ -180,10 +233,69 @@ export default function ProfileScreen() {
         password: values.password,
         device_info: "CollegeBites Mobile App",
       });
-      await setAuth(res.access_token, res.refresh_token, res.user);
-      await registerExpoPushToken();
+      if (res.mfa_required && res.mfa_challenge_token) {
+        const setupRequired = Boolean(res.mfa_setup_required);
+        setMfaChallenge({ token: res.mfa_challenge_token, setupRequired });
+        setMfaCode("");
+        setMfaRecoveryCode("");
+        setMfaUseRecovery(false);
+        if (setupRequired) {
+          setMfaEnrolling(true);
+          try {
+            const enroll = await authApi.mfaEnroll(res.mfa_challenge_token);
+            setMfaSecret(enroll.secret || "");
+            setMfaOtpauthUri(enroll.otpauth_uri || "");
+            setMfaAccountEmail(enroll.account_email || "");
+          } catch (enrollErr: unknown) {
+            setMsg(getMobileApiError(enrollErr, "Unable to initialize authenticator setup"));
+          } finally {
+            setMfaEnrolling(false);
+          }
+        }
+        return;
+      }
+      await finishSignedIn(res);
     } catch (e: unknown) {
       setMsg(getMobileApiError(e, "Login failed"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onConfirmMfaEnroll = async () => {
+    if (!mfaChallenge) return;
+    setMsg("");
+    setBusy(true);
+    try {
+      const res = await authApi.mfaEnrollConfirm({
+        mfa_challenge_token: mfaChallenge.token,
+        code: mfaCode.trim(),
+      });
+      if (res.recovery_codes && res.recovery_codes.length > 0) {
+        setMfaRecoveryCodesShown(res.recovery_codes);
+        setMfaPendingAuth(res);
+      } else {
+        await finishSignedIn(res);
+      }
+    } catch (e: unknown) {
+      setMsg(getMobileApiError(e, "Invalid authenticator code"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onVerifyMfa = async () => {
+    if (!mfaChallenge) return;
+    setMsg("");
+    setBusy(true);
+    try {
+      const payload = mfaUseRecovery
+        ? { mfa_challenge_token: mfaChallenge.token, recovery_code: mfaRecoveryCode.trim() }
+        : { mfa_challenge_token: mfaChallenge.token, code: mfaCode.trim() };
+      const res = await authApi.mfaVerify(payload);
+      await finishSignedIn(res);
+    } catch (e: unknown) {
+      setMsg(getMobileApiError(e, "Verification failed. Check your code."));
     } finally {
       setBusy(false);
     }
@@ -235,6 +347,91 @@ export default function ProfileScreen() {
       </ScrollView>
     </Modal>
   );
+
+  if (user && isOwner) {
+    const so = ownerOverview?.sales_overview;
+    const bo = ownerOverview?.business_overview;
+    const sym = ownerOverview?.currency_symbol || "₹";
+    const fmtAmt = (m: any) =>
+      m?.has_data && m?.amount != null ? `${sym}${Number(m.amount).toLocaleString("en-IN", { maximumFractionDigits: 2 })}` : "No data";
+    const fmtCnt = (n: any) => (n != null ? Number(n).toLocaleString("en-IN") : "0");
+
+    return (
+      <ScrollView style={styles.container} contentContainerStyle={{ gap: 12, paddingBottom: 40 }}>
+        <View style={styles.card}>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+            <BrandLogo size={42} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.title}>{ownerOverview?.college_name || "College Owner Analytics"}</Text>
+              <Text style={styles.sub}>{user.full_name} • Read-Only Owner Access</Text>
+            </View>
+          </View>
+          <View style={{ alignSelf: "flex-start", backgroundColor: "#fdf8f0", borderColor: "#76010d", borderWidth: 1, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 3 }}>
+            <Text style={{ fontSize: 10, fontWeight: "800", color: "#76010d" }}>COLLEGE_OWNER • MFA PROTECTED</Text>
+          </View>
+        </View>
+
+        <View style={{ flexDirection: "row", gap: 10 }}>
+          <View style={[styles.card, { flex: 1 }]}>
+            <Text style={styles.sub}>Today&apos;s Sales</Text>
+            <Text style={styles.title}>{ownerLoading ? "..." : fmtAmt(so?.today_sales)}</Text>
+            <Text style={styles.sub}>{fmtCnt(so?.today_sales?.orders_count)} orders</Text>
+          </View>
+          <View style={[styles.card, { flex: 1 }]}>
+            <Text style={styles.sub}>Yesterday&apos;s Sales</Text>
+            <Text style={styles.title}>{ownerLoading ? "..." : fmtAmt(so?.yesterday_sales)}</Text>
+            <Text style={styles.sub}>{fmtCnt(so?.yesterday_sales?.orders_count)} orders</Text>
+          </View>
+        </View>
+
+        <View style={{ flexDirection: "row", gap: 10 }}>
+          <View style={[styles.card, { flex: 1 }]}>
+            <Text style={styles.sub}>This Week</Text>
+            <Text style={styles.title}>{ownerLoading ? "..." : fmtAmt(so?.this_week_sales)}</Text>
+            <Text style={styles.sub}>{fmtCnt(so?.this_week_sales?.orders_count)} orders</Text>
+          </View>
+          <View style={[styles.card, { flex: 1 }]}>
+            <Text style={styles.sub}>This Month</Text>
+            <Text style={styles.title}>{ownerLoading ? "..." : fmtAmt(so?.this_month_sales)}</Text>
+            <Text style={styles.sub}>{fmtCnt(so?.this_month_sales?.orders_count)} orders</Text>
+          </View>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.secTitle}>Performance Summary</Text>
+          <Text style={styles.sub}>
+            Completed Orders: {fmtCnt(so?.total_completed_orders?.count)} (Today: {fmtCnt(so?.total_completed_orders?.today_count)})
+          </Text>
+          <Text style={styles.sub}>Average Order Value: {ownerLoading ? "..." : fmtAmt(so?.average_order_value)}</Text>
+          <Text style={styles.sub}>
+            Top Selling Item: {bo?.most_selling_item?.has_data ? `${bo.most_selling_item.item_name} (${fmtCnt(bo.most_selling_item.quantity_sold)} sold)` : "No data"}
+          </Text>
+          <Text style={styles.sub}>
+            Daily Growth: {bo?.daily_sales_growth?.has_data && bo?.daily_sales_growth?.growth_percent != null ? `${Number(bo.daily_sales_growth.growth_percent).toFixed(1)}% (${bo.daily_sales_growth.direction})` : bo?.daily_sales_growth?.note || "No data"}
+          </Text>
+        </View>
+
+        <Pressable onPress={() => void refetchOwnerOverview()} style={styles.btn}>
+          <Text style={{ color: "#fff", fontWeight: "800" }}>Refresh Analytics</Text>
+        </Pressable>
+
+        <Pressable
+          onPress={async () => {
+            try {
+              await authApi.ownerLogout();
+            } catch {
+              // ignore expired token on logout
+            }
+            await logout();
+            qc.clear();
+          }}
+          style={styles.logoutBtn}
+        >
+          <Text style={{ color: "#fff", fontWeight: "800" }}>Sign Out</Text>
+        </Pressable>
+      </ScrollView>
+    );
+  }
 
   if (user) {
     return (
@@ -707,7 +904,136 @@ export default function ProfileScreen() {
             </Pressable>
           </View>
 
-          {resetMode ? (
+          {mfaChallenge ? (
+            mfaRecoveryCodesShown && mfaPendingAuth ? (
+              <View style={{ gap: 10 }}>
+                <Text style={[styles.secTitle, { color: "#065f46" }]}>
+                  MFA Activated — Save These Recovery Codes
+                </Text>
+                <Text style={styles.sub}>
+                  These 8 single-use codes will never be shown again. Save them securely before continuing.
+                </Text>
+                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+                  {mfaRecoveryCodesShown.map((rc) => (
+                    <View
+                      key={rc}
+                      style={{
+                        backgroundColor: "#f1f5f9",
+                        borderRadius: 8,
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                      }}
+                    >
+                      <Text selectable style={{ fontFamily: "monospace", fontWeight: "800", fontSize: 12, color: "#0f172a" }}>
+                        {rc}
+                      </Text>
+                    </View>
+                  ))}
+                </View>
+                <Pressable onPress={() => void finishSignedIn(mfaPendingAuth)} style={styles.btn}>
+                  <Text style={{ color: "#fff", fontWeight: "800" }}>I Saved These Codes — Continue</Text>
+                </Pressable>
+              </View>
+            ) : mfaChallenge.setupRequired ? (
+              <View style={{ gap: 10 }}>
+                <Text style={styles.secTitle}>Enable Multi-Factor Authentication (Required)</Text>
+                <Text style={styles.sub}>
+                  Add this account to Google Authenticator, Authy, or Microsoft Authenticator, then enter the 6-digit code.
+                </Text>
+                {mfaEnrolling ? (
+                  <Text style={styles.sub}>Generating secure authenticator secret...</Text>
+                ) : (
+                  Boolean(mfaOtpauthUri) && (
+                    <View style={{ alignItems: "center", gap: 8, paddingVertical: 8 }}>
+                      <QRCode value={mfaOtpauthUri} size={156} />
+                      {Boolean(mfaAccountEmail) && (
+                        <Text style={{ fontSize: 11, fontWeight: "700", color: "#334155" }}>{mfaAccountEmail}</Text>
+                      )}
+                      <Pressable
+                        onPress={() => void Linking.openURL(mfaOtpauthUri)}
+                        style={[styles.btn, { width: "100%" }]}
+                      >
+                        <Text style={{ color: "#fff", fontWeight: "800" }}>Open in Authenticator App</Text>
+                      </Pressable>
+                      <Text selectable style={{ fontSize: 11, fontFamily: "monospace", color: "#334155", textAlign: "center" }}>
+                        {mfaSecret}
+                      </Text>
+                    </View>
+                  )
+                )}
+                <TextInput
+                  style={[styles.input, { textAlign: "center", letterSpacing: 4, fontSize: 18 }]}
+                  keyboardType="number-pad"
+                  maxLength={6}
+                  value={mfaCode}
+                  onChangeText={setMfaCode}
+                  placeholder="123456"
+                />
+                {Boolean(msg) && <Text style={{ color: "#dc2626", fontSize: 12 }}>{msg}</Text>}
+                <View style={{ flexDirection: "row", gap: 8 }}>
+                  <Pressable onPress={resetMfaState} style={[styles.closeBtn, { justifyContent: "center" }]}>
+                    <Text style={{ fontWeight: "800", color: "#0f172a" }}>Back</Text>
+                  </Pressable>
+                  <Pressable
+                    disabled={busy || mfaEnrolling || mfaCode.trim().length < 6}
+                    onPress={() => void onConfirmMfaEnroll()}
+                    style={[styles.btn, { flex: 1 }]}
+                  >
+                    <Text style={{ color: "#fff", fontWeight: "800" }}>
+                      {busy ? "Verifying..." : "Activate MFA & Sign In"}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            ) : (
+              <View style={{ gap: 10 }}>
+                <Text style={styles.secTitle}>Two-Step Verification Required</Text>
+                <Text style={styles.sub}>
+                  {mfaUseRecovery
+                    ? "Enter one of your single-use recovery codes."
+                    : "Enter the 6-digit code from your authenticator app."}
+                </Text>
+                {mfaUseRecovery ? (
+                  <TextInput
+                    style={[styles.input, { textAlign: "center" }]}
+                    value={mfaRecoveryCode}
+                    onChangeText={setMfaRecoveryCode}
+                    autoCapitalize="characters"
+                    placeholder="ABCD-1234"
+                  />
+                ) : (
+                  <TextInput
+                    style={[styles.input, { textAlign: "center", letterSpacing: 4, fontSize: 18 }]}
+                    keyboardType="number-pad"
+                    maxLength={6}
+                    value={mfaCode}
+                    onChangeText={setMfaCode}
+                    placeholder="123456"
+                  />
+                )}
+                <Pressable onPress={() => setMfaUseRecovery((v) => !v)}>
+                  <Text style={{ color: "#76010d", fontSize: 12, fontWeight: "700" }}>
+                    {mfaUseRecovery ? "Use authenticator code instead" : "Use a recovery code"}
+                  </Text>
+                </Pressable>
+                {Boolean(msg) && <Text style={{ color: "#dc2626", fontSize: 12 }}>{msg}</Text>}
+                <View style={{ flexDirection: "row", gap: 8 }}>
+                  <Pressable onPress={resetMfaState} style={[styles.closeBtn, { justifyContent: "center" }]}>
+                    <Text style={{ fontWeight: "800", color: "#0f172a" }}>Back</Text>
+                  </Pressable>
+                  <Pressable
+                    disabled={busy}
+                    onPress={() => void onVerifyMfa()}
+                    style={[styles.btn, { flex: 1 }]}
+                  >
+                    <Text style={{ color: "#fff", fontWeight: "800" }}>
+                      {busy ? "Verifying..." : "Verify & Sign In"}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            )
+          ) : resetMode ? (
             <>
               <View style={{ flexDirection: "row", gap: 6 }}>
                 <TextInput

@@ -7,13 +7,23 @@ const ownerBaseURL = `${baseURL.replace(/\/v1\/?$/, "").replace(/\/$/, "")}/owne
 
 export const api = axios.create({
   baseURL,
-  timeout: 15000,
+  timeout: 35000,
 });
 
 export const ownerApi = axios.create({
   baseURL: ownerBaseURL,
-  timeout: 15000,
+  timeout: 35000,
 });
+
+let lastApiSuccessAt = 0;
+
+export function markApiSuccess(): void {
+  lastApiSuccessAt = Date.now();
+}
+
+export function getLastApiSuccessAt(): number {
+  return lastApiSuccessAt;
+}
 
 ownerApi.interceptors.request.use((config) => {
   const state = useAppStore.getState();
@@ -52,6 +62,7 @@ function rejectIfHtmlResponse(res: { data?: unknown; headers?: Record<string, un
 api.interceptors.response.use(
   (res) => {
     rejectIfHtmlResponse(res);
+    markApiSuccess();
     const off = useOfflineStore.getState();
     if (!off.isOnline || off.networkState !== "online") {
       off.setNetworkStatus(true, "online");
@@ -62,17 +73,17 @@ api.interceptors.response.use(
   async (error) => {
     const original = error.config;
 
-    // Auto-retry safe/idempotent GET requests on transient network or 502/503/504 errors
+    // Auto-retry safe/idempotent GET requests on transient network, timeout, or 502/503/504 errors
     if (
       original &&
       String(original.method || "get").toLowerCase() === "get" &&
       (typeof navigator === "undefined" || navigator.onLine !== false) &&
-      (!error.response || error.response.status >= 502)
+      (!error.response || error.code === "ECONNABORTED" || error.response.status >= 502)
     ) {
       const retryCount = Number(original._getRetryCount || 0);
-      if (retryCount < 1) {
+      if (retryCount < 2) {
         original._getRetryCount = retryCount + 1;
-        const delayMs = 450;
+        const delayMs = retryCount === 0 ? 1000 : 2500;
         await new Promise((resolve) => setTimeout(resolve, delayMs));
         return api(original);
       }
@@ -116,6 +127,7 @@ api.interceptors.response.use(
 ownerApi.interceptors.response.use(
   (res) => {
     rejectIfHtmlResponse(res);
+    markApiSuccess();
     const off = useOfflineStore.getState();
     if (!off.isOnline || off.networkState !== "online") {
       off.setNetworkStatus(true, "online");
@@ -128,12 +140,13 @@ ownerApi.interceptors.response.use(
       original &&
       String(original.method || "get").toLowerCase() === "get" &&
       (typeof navigator === "undefined" || navigator.onLine !== false) &&
-      (!error.response || error.response.status >= 502)
+      (!error.response || error.code === "ECONNABORTED" || error.response.status >= 502)
     ) {
       const retryCount = Number(original._getRetryCount || 0);
-      if (retryCount < 1) {
+      if (retryCount < 2) {
         original._getRetryCount = retryCount + 1;
-        await new Promise((resolve) => setTimeout(resolve, 450));
+        const delayMs = retryCount === 0 ? 1000 : 2500;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
         return ownerApi(original);
       }
     }

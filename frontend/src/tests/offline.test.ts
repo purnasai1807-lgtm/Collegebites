@@ -251,4 +251,34 @@ describe("Phase 1: Offline Mode, Sync Queue & Payment Guardrails", () => {
     expect(postSpy).toHaveBeenCalledTimes(1);
     expect(listOfflineOrderIntents()).toHaveLength(0);
   });
+
+  it("falls back to cached data on HTTP 500, HTTP 503, and ECONNABORTED timeouts", async () => {
+    await fetchWithOfflineCache("menu:c1:resilience", async () => [
+      { id: "m9", name: "Idli Sambar", base_price: "35.00" },
+    ]);
+
+    const err503: any = new Error("Service Unavailable");
+    err503.isAxiosError = true;
+    err503.response = { status: 503 };
+    const from503 = await fetchWithOfflineCache<any[]>("menu:c1:resilience", async () => {
+      throw err503;
+    });
+    expect(from503[0].name).toBe("Idli Sambar");
+
+    const err500: any = new Error("Internal Server Error");
+    err500.isAxiosError = true;
+    err500.response = { status: 500 };
+    const from500 = await fetchWithOfflineCache<any[]>("menu:c1:resilience", async () => {
+      throw err500;
+    });
+    expect(from500[0].name).toBe("Idli Sambar");
+
+    const errTimeout: any = new Error("timeout of 35000ms exceeded");
+    errTimeout.isAxiosError = true;
+    errTimeout.code = "ECONNABORTED";
+    const fromTimeout = await fetchWithOfflineCache<any[]>("menu:c1:resilience", async () => {
+      throw errTimeout;
+    });
+    expect(fromTimeout[0].name).toBe("Idli Sambar");
+  });
 });

@@ -12,39 +12,19 @@ export function ConnectivityBanner({ onCheckNow }: Props) {
     (s) => s.pendingOrderIntents.filter((i) => i.status === "pending" || i.status === "syncing").length
   );
 
-  if (connectivityMode === "ONLINE" && pendingCount === 0) {
+  if (connectivityMode !== "ONLINE" || pendingCount === 0) {
     return null;
   }
 
-  const isLocalOnly = connectivityMode === "LOCAL_NETWORK_ONLY";
-  const isOffline = connectivityMode === "COMPLETELY_OFFLINE";
-
   return (
-    <View
-      style={[
-        styles.bar,
-        isOffline ? styles.barOffline : isLocalOnly ? styles.barLocal : styles.barSync,
-      ]}
-    >
+    <View style={[styles.bar, styles.barSync]}>
       <View style={{ flex: 1 }}>
-        <Text style={styles.title}>
-          {isOffline
-            ? "COMPLETELY OFFLINE"
-            : isLocalOnly
-            ? "LOCAL NETWORK ONLY (CAMPUS LAN)"
-            : `ONLINE • ${pendingCount} PENDING SYNC`}
-        </Text>
-        <Text style={styles.sub}>
-          {isOffline
-            ? `Viewing cached menu, tokens & receipts.${pendingCount > 0 ? ` ${pendingCount} order intent(s) queued.` : ""}`
-            : isLocalOnly
-            ? "Campus network active. External online payments require internet."
-            : "Synchronizing queued order intents automatically..."}
-        </Text>
+        <Text style={styles.title}>{`SYNCHRONIZING • ${pendingCount} PENDING`}</Text>
+        <Text style={styles.sub}>Synchronizing queued order intents automatically...</Text>
       </View>
       {onCheckNow && (
         <Pressable onPress={onCheckNow} style={styles.btn}>
-          <Text style={styles.btnTxt}>{isOffline ? "Retry" : "Sync"}</Text>
+          <Text style={styles.btnTxt}>Sync</Text>
         </Pressable>
       )}
     </View>

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, CloudOff, Network, RefreshCw, Wifi } from "lucide-react";
+import { AlertTriangle, RefreshCw, Wifi } from "lucide-react";
 import { useOfflineStore } from "../../store/useOfflineStore";
 import { probeConnectivityState } from "../../utils/connectivity";
 import { flushSyncQueue, listOfflineOrderIntents } from "../../utils/offlineSync";
@@ -9,7 +9,6 @@ import { Button } from "../ui/Primitives";
 export const OfflineBanner: React.FC = () => {
   const qc = useQueryClient();
   const isOnline = useOfflineStore((s) => s.isOnline);
-  const networkState = useOfflineStore((s) => s.networkState);
   const connectivityMode = useOfflineStore((s) => s.connectivityMode);
   const isFlushing = useOfflineStore((s) => s.isFlushingQueue);
   const pendingQueue = useOfflineStore((s) => s.pendingQueue);
@@ -84,74 +83,41 @@ export const OfflineBanner: React.FC = () => {
     };
   }, [qc]);
 
-  if (
-    connectivityMode === "ONLINE" &&
-    isOnline &&
-    networkState === "online" &&
-    totalPending === 0 &&
-    conflictCount === 0
-  ) {
+  const showConflictNotice = conflictCount > 0;
+  const showSyncingNotice = isFlushing && totalPending > 0 && connectivityMode !== "COMPLETELY_OFFLINE" && isOnline;
+
+  if (!showConflictNotice && !showSyncingNotice) {
     return null;
   }
-
-  const isLocalOnly = connectivityMode === "LOCAL_NETWORK_ONLY";
-  const isCompletelyOffline = connectivityMode === "COMPLETELY_OFFLINE" || !isOnline;
 
   return (
     <div
       data-testid="global-offline-banner"
       data-connectivity-mode={connectivityMode}
       className={`no-print border-b px-4 py-2 text-xs font-semibold ${
-        isCompletelyOffline
-          ? "border-red-300 bg-red-600 text-white"
-          : isLocalOnly
-          ? "border-amber-300 bg-amber-600 text-white"
-          : conflictCount > 0
+        showConflictNotice
           ? "border-amber-300 bg-amber-100 text-amber-950"
           : "border-indigo-200 bg-indigo-50 text-indigo-900"
       }`}
     >
       <div className="mx-auto max-w-7xl flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          {isCompletelyOffline ? (
-            <CloudOff className="h-4 w-4 shrink-0" />
-          ) : isLocalOnly ? (
-            <Network className="h-4 w-4 shrink-0" />
-          ) : conflictCount > 0 ? (
+          {showConflictNotice ? (
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700" />
           ) : (
             <Wifi className="h-4 w-4 shrink-0" />
           )}
           <span>
-            {isCompletelyOffline
-              ? `COMPLETELY OFFLINE — Viewing cached data. Payments require internet; staff updates are queued safely.${
-                  totalPending > 0 ? ` (${totalPending} pending sync)` : ""
-                }`
-              : isLocalOnly
-              ? `LOCAL NETWORK ONLY — Campus LAN operational (Kitchen, Pickup & Local Printing active). External online payments require internet.${
-                  totalPending > 0 ? ` (${totalPending} queued)` : ""
-                }`
-              : conflictCount > 0
+            {showConflictNotice
               ? `Sync Conflict Alert: ${conflictCount} offline action(s) require manager review in Network & Sync.${
                   totalPending > 0 ? ` • ${totalPending} pending sync` : ""
                 }`
-              : isFlushing
-              ? `ONLINE — Synchronizing ${totalPending} pending offline operation(s)...`
-              : `ONLINE — ${totalPending} offline operation(s) ready to synchronize.`}
+              : `Synchronizing ${totalPending} pending update(s)...`}
           </span>
         </div>
 
         <div className="flex items-center gap-2">
-          {(isCompletelyOffline || isLocalOnly) && (
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={() => void probeConnectivityState()}
-            >
-              <RefreshCw className="h-3 w-3" /> Check Network
-            </Button>
-          )}
-          {!isCompletelyOffline && (totalPending > 0 || networkState === "reconnecting") && (
+          {showSyncingNotice && (
             <Button
               size="sm"
               variant="secondary"

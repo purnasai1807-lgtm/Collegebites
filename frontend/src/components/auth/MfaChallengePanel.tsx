@@ -178,13 +178,19 @@ export const MfaChallengePanel: React.FC<MfaChallengePanelProps> = ({
             otpauthUri && (
               <div className="flex flex-col items-center gap-2 rounded-xl border border-slate-200 bg-white p-4">
                 <QRCodeSVG value={otpauthUri} size={168} includeMargin level="M" />
-                <div className="text-[11px] text-slate-600 font-semibold">{accountEmail}</div>
-                <div className="flex items-center gap-2 rounded-lg bg-slate-100 px-3 py-1 font-mono text-[11px] text-slate-800">
-                  <span>{secret}</span>
+                <a
+                  href={otpauthUri}
+                  className="inline-flex w-full sm:w-auto items-center justify-center gap-1.5 rounded-lg bg-[#76010d] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-[#5d010a]"
+                >
+                  <KeyRound className="h-3.5 w-3.5" /> Open in Authenticator App
+                </a>
+                <div className="text-[11px] text-slate-600 font-semibold text-center break-all">{accountEmail}</div>
+                <div className="flex max-w-full flex-wrap items-center justify-center gap-2 rounded-lg bg-slate-100 px-3 py-1 font-mono text-[11px] text-slate-800">
+                  <span className="break-all text-center">{secret}</span>
                   <button
                     type="button"
                     onClick={() => copyText(secret, "Setup key")}
-                    className="text-[#76010d] hover:underline font-sans font-bold"
+                    className="shrink-0 text-[#76010d] hover:underline font-sans font-bold"
                   >
                     Copy
                   </button>
