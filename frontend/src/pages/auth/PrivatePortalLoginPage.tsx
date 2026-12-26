@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Lock, ShieldAlert, ShieldCheck } from "lucide-react";
 import { api, getApiError } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
@@ -156,6 +156,11 @@ export const PrivatePortalLoginPage: React.FC<PrivatePortalLoginPageProps> = ({ 
               <p className="text-[11px] text-center text-slate-500 pt-1">
                 All access attempts are logged and rate-limited. Unauthorized access is prohibited.
               </p>
+              <div className="pt-2 text-center text-xs">
+                <Link to="/login" className="font-bold text-[#76010d] hover:underline">
+                  ← Back to Unified Sign In
+                </Link>
+              </div>
             </form>
           )}
         </div>

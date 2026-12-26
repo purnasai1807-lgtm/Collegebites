@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { ShieldCheck, Sparkles } from "lucide-react";
 import { api, getApiError } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import { BrandLogo } from "../../components/branding/BrandLogo";
+import { MfaChallengePanel, type MfaAuthSuccessPayload } from "../../components/auth/MfaChallengePanel";
 import { Badge, Button, Card, Input, useToast } from "../../components/ui/Primitives";
 import { isCollegeOwnerUser } from "../owner/OwnerFormatters";
 
@@ -36,6 +37,7 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
   const [department, setDepartment] = useState("");
   const [referralCode, setReferralCode] = useState("");
   const [loading, setLoading] = useState(false);
+  const [mfaChallenge, setMfaChallenge] = useState<{ token: string; setupRequired: boolean; redirectPath?: string } | null>(null);
 
   // Secure non-OTP password recovery state (signed email reset link / token)
   const [resetOpen, setResetOpen] = useState(initialMode === "reset" || Boolean(urlToken));
@@ -74,14 +76,29 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
     else navigate("/student/dashboard");
   };
 
+  const completeMfaSignIn = (data: MfaAuthSuccessPayload) => {
+    const target = mfaChallenge?.redirectPath;
+    setAuth(data.access_token, data.refresh_token, data.user);
+    setMfaChallenge(null);
+    pushToast(`Welcome back, ${data.user.full_name}!`, "success");
+    routeAfterAuth(data.user.roles || [], target);
+  };
+
   const doLogin = async (idVal: string, pwVal: string, redirectPath?: string) => {
     setLoading(true);
     try {
       const res = await api.post("/auth/login", {
         identifier: idVal.trim(),
         password: pwVal.trim(),
-        portal: "student",
       });
+      if (res.data.mfa_required && res.data.mfa_challenge_token) {
+        setMfaChallenge({
+          token: res.data.mfa_challenge_token,
+          setupRequired: Boolean(res.data.mfa_setup_required),
+          redirectPath,
+        });
+        return;
+      }
       setAuth(res.data.access_token, res.data.refresh_token, res.data.user);
       pushToast(`Welcome back, ${res.data.user.full_name}!`, "success");
       routeAfterAuth(res.data.user.roles || [], redirectPath);
@@ -127,9 +144,13 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
             <BrandLogo size="md" />
             <div>
               <h1 className="text-xl font-extrabold text-slate-900">
-                {mode === "login" ? "Student Sign In" : "Student Registration"}
+                {mode === "login" ? "Sign In" : "Student Registration"}
               </h1>
-              <p className="text-xs text-slate-500">Order food, make verified payments &amp; track your pickup tokens</p>
+              <p className="text-xs text-slate-500">
+                {mode === "login"
+                  ? "Sign in with any Student, Staff, Admin, or Owner account"
+                  : "Order food, make verified payments & track your pickup tokens"}
+              </p>
             </div>
           </div>
 
@@ -150,6 +171,17 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
             </button>
           </div>
 
+          {mfaChallenge ? (
+            <MfaChallengePanel
+              challengeToken={mfaChallenge.token}
+              setupRequired={mfaChallenge.setupRequired}
+              onSuccess={completeMfaSignIn}
+              onCancel={() => {
+                setMfaChallenge(null);
+                setPassword("");
+              }}
+            />
+          ) : (
           <form onSubmit={handleSubmit} className="space-y-4">
             {mode === "register" && (
               <>
@@ -229,6 +261,7 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
               {loading ? "Please wait..." : mode === "login" ? "Sign In" : "Create Account"}
             </Button>
           </form>
+          )}
 
           {resetOpen && (
             <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-2.5 text-xs">
@@ -310,6 +343,30 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
 
           <div className="mt-5 rounded-xl border border-[#76010d]/20 bg-[#fdf8f0] p-3 text-xs text-[#380106]">
             <strong>Visiting campus?</strong> You can skip login and order directly as a <strong>Guest</strong> at checkout with Razorpay payment and your signed QR pickup token.
+          </div>
+
+          <div className="mt-4 rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">All Login Portals</div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+              <Link
+                to="/staff-access"
+                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-center font-bold text-slate-800 hover:border-[#76010d] hover:text-[#76010d]"
+              >
+                Staff Portal
+              </Link>
+              <Link
+                to="/secure-admin-access"
+                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-center font-bold text-slate-800 hover:border-[#76010d] hover:text-[#76010d]"
+              >
+                Admin Portal
+              </Link>
+              <Link
+                to="/owner/login"
+                className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-center font-bold text-slate-800 hover:border-[#76010d] hover:text-[#76010d]"
+              >
+                Owner Login
+              </Link>
+            </div>
           </div>
         </Card>
 
