@@ -34,3 +34,4 @@ Covered scenarios:
 5. Replay the same webhook → verify `status: "duplicate"` and no second token.
 6. Test expired QR regeneration and cancellation.
 7. Run **Admin Console → Custom UPI QR → Reconciliation → Run Reconciliation**.
+

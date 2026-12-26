@@ -234,3 +234,4 @@ def sync_settlements(
             saved.append(row)
     db.commit()
     return saved
+

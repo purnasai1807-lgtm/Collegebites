@@ -64,11 +64,13 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
   const routeAfterAuth = (roles: string[], redirectPath?: string) => {
     if (redirectPath) return navigate(redirectPath);
     if (roles.includes("COLLEGE_OWNER")) navigate("/owner");
+    else if (roles.includes("super_admin") || roles.includes("college_admin")) navigate("/admin");
+    else if (roles.includes("canteen_manager")) navigate("/command-center");
+    else if (roles.includes("food_safety_inspector")) navigate("/food-safety");
     else if (roles.includes("kitchen_staff")) navigate("/kitchen");
     else if (roles.includes("cashier")) navigate("/cashier");
     else if (roles.includes("pickup_staff")) navigate("/pickup");
     else if (roles.includes("inventory_manager")) navigate("/inventory");
-    else if (roles.some((r) => ["super_admin", "college_admin", "canteen_manager"].includes(r))) navigate("/command-center");
     else navigate("/");
   };
 

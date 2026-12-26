@@ -390,3 +390,4 @@ def finalize_verified_custom_qr_payment(
         pass
 
     return order, payment, token.token_code
+

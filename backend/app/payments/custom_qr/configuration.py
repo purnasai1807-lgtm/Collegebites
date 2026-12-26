@@ -159,3 +159,4 @@ def evaluate_custom_qr_configuration(cfg: Settings = settings) -> CustomQRConfig
         missing_fields=missing,
         warnings=warnings,
     )
+

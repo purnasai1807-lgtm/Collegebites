@@ -14,3 +14,4 @@
   - Staff lookup (`/staff/payments`) is strictly read-only — staff cannot mark unverified payments paid.
   - Provider config, webhooks, batch reconciliation, refunds, and audit logs require `super_admin` / `college_admin`.
 - **Sensitive data policy**: CampusBite AI never collects or stores UPI PINs, banking passwords, or payment OTPs.
+

@@ -6,6 +6,9 @@ export interface User {
   user_kind: string;
   is_active: boolean;
   is_verified: boolean;
+  must_change_password?: boolean;
+  password_changed_at?: string | null;
+  last_login_at?: string | null;
   roles: string[];
   permissions: string[];
   assigned_canteen_id?: string | null;

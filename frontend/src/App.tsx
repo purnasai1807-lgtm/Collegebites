@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Navbar } from "./components/layout/Navbar";
 import { OfflineBanner } from "./components/layout/OfflineBanner";
 import { MobileAppNav } from "./components/layout/MobileAppNav";
+import { ForcePasswordChangeModal } from "./components/auth/ForcePasswordChangeModal";
 import { BrandFooter, BrandLoadingState, BrandLogo } from "./components/branding/BrandLogo";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { Button, Card, ToastProvider } from "./components/ui/Primitives";
@@ -183,6 +184,7 @@ export function App() {
           <OwnerSessionGuard>
             <Navbar />
             <OfflineBanner />
+            <ForcePasswordChangeModal />
             <main id="main-content" className="flex-1">
               <Suspense fallback={<BrandLoadingState message="Loading CollegeBites workspace..." />}>
                 <Routes>

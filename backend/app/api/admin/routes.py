@@ -40,8 +40,15 @@ from app.models.auth import (
 from app.models.college import CollegeHoliday, Counter, DiningTable, Kitchen, KitchenStation, PickupLocation
 from app.models.order import Order, OrderItem
 from app.models.payment import Payment, PickupToken
-from app.models.system import AuditLog, SystemEvent
-from app.schemas.auth import OwnerCreateRequest, StaffCreateRequest, UserOut, UserRoleAssignRequest
+from app.models.system import AuditLog, LoginAttempt, SystemEvent
+from app.schemas.auth import (
+    AdminResetUserPasswordRequest,
+    AdminUpdateUserEmailRequest,
+    OwnerCreateRequest,
+    StaffCreateRequest,
+    UserOut,
+    UserRoleAssignRequest,
+)
 from app.schemas.order import OrderOut
 from app.schemas.college import (
     CanteenCreate,
@@ -321,6 +328,9 @@ def list_users(
             user_kind=u.user_kind,
             is_active=u.is_active,
             is_verified=u.is_verified,
+            must_change_password=bool(getattr(u, "must_change_password", False)),
+            password_changed_at=getattr(u, "password_changed_at", None),
+            last_login_at=getattr(u, "last_login_at", None),
             roles=sorted(rbac_map[u.id][0]),
             permissions=sorted(rbac_map[u.id][1]),
             assigned_canteen_id=rbac_map[u.id][2],
@@ -380,6 +390,9 @@ def list_college_owners(
             user_kind=u.user_kind,
             is_active=u.is_active,
             is_verified=u.is_verified,
+            must_change_password=bool(getattr(u, "must_change_password", False)),
+            password_changed_at=getattr(u, "password_changed_at", None),
+            last_login_at=getattr(u, "last_login_at", None),
             roles=sorted(rbac_map[u.id][0]),
             permissions=sorted(rbac_map[u.id][1]),
             assigned_canteen_id=None,
@@ -469,6 +482,110 @@ def update_user_status(
         invalidate_auth_session(sid)
     db.refresh(target)
     return auth_service.build_user_out(db, target)
+
+
+@router.patch("/users/{user_id}/email", response_model=UserOut)
+def admin_update_email(
+    user_id: UUID,
+    payload: AdminUpdateUserEmailRequest,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_roles(ROLE_SUPER_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    return auth_service.admin_update_user_email(
+        db, user_id, str(payload.email), principal.user.id, client_ip_from_request(request)
+    )
+
+
+@router.post("/users/{user_id}/reset-password", response_model=UserOut)
+def admin_reset_password(
+    user_id: UUID,
+    payload: AdminResetUserPasswordRequest,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_roles(ROLE_SUPER_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    return auth_service.admin_reset_user_password(
+        db,
+        user_id,
+        payload.new_password,
+        payload.must_change_password,
+        principal.user.id,
+        client_ip_from_request(request),
+    )
+
+
+@router.get("/users/{user_id}/sessions")
+def admin_list_user_sessions(
+    user_id: UUID,
+    principal: AuthenticatedPrincipal = Depends(require_roles(ROLE_SUPER_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    rows = db.scalars(
+        select(SessionRecord)
+        .where(SessionRecord.user_id == target.id, SessionRecord.revoked_at.is_(None))
+        .order_by(SessionRecord.created_at.desc())
+        .limit(30)
+    ).all()
+    return [
+        {
+            "id": str(s.id),
+            "device_info": s.device_info,
+            "ip_address": s.ip_address,
+            "created_at": s.created_at.isoformat(),
+            "expires_at": s.expires_at.isoformat(),
+        }
+        for s in rows
+    ]
+
+
+@router.post("/users/{user_id}/sessions/revoke-all")
+def admin_revoke_user_sessions(
+    user_id: UUID,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_roles(ROLE_SUPER_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    count = auth_service.admin_revoke_all_user_sessions(
+        db, user_id, principal.user.id, client_ip_from_request(request)
+    )
+    return {"revoked_sessions": count}
+
+
+@router.get("/users/{user_id}/login-activity")
+def admin_user_login_activity(
+    user_id: UUID,
+    limit: int = Query(default=30, ge=1, le=100),
+    principal: AuthenticatedPrincipal = Depends(require_roles(ROLE_SUPER_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    conds = [LoginAttempt.user_id == target.id]
+    if target.email:
+        conds.append(LoginAttempt.identifier == target.email.lower())
+    rows = db.scalars(
+        select(LoginAttempt)
+        .where(or_(*conds))
+        .order_by(LoginAttempt.created_at.desc())
+        .limit(limit)
+    ).all()
+    return [
+        {
+            "id": str(r.id),
+            "identifier": r.identifier,
+            "ip_address": r.ip_address,
+            "user_agent": r.user_agent,
+            "success": bool(r.success),
+            "failure_reason": r.failure_reason,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]
 
 
 class UserPermissionsUpdateIn(BaseModel):
@@ -574,6 +691,110 @@ def update_user_custom_permissions(
     invalidate_auth_user(target.id)
     db.refresh(target)
     return auth_service.build_user_out(db, target)
+
+
+@router.patch("/users/{user_id}/email", response_model=UserOut)
+def admin_update_email(
+    user_id: UUID,
+    payload: AdminUpdateUserEmailRequest,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_roles(ROLE_SUPER_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    return auth_service.admin_update_user_email(
+        db, user_id, str(payload.email), principal.user.id, client_ip_from_request(request)
+    )
+
+
+@router.post("/users/{user_id}/reset-password", response_model=UserOut)
+def admin_reset_password(
+    user_id: UUID,
+    payload: AdminResetUserPasswordRequest,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_roles(ROLE_SUPER_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    return auth_service.admin_reset_user_password(
+        db,
+        user_id,
+        payload.new_password,
+        payload.must_change_password,
+        principal.user.id,
+        client_ip_from_request(request),
+    )
+
+
+@router.get("/users/{user_id}/sessions")
+def admin_list_user_sessions(
+    user_id: UUID,
+    principal: AuthenticatedPrincipal = Depends(require_roles(ROLE_SUPER_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    rows = db.scalars(
+        select(SessionRecord)
+        .where(SessionRecord.user_id == target.id, SessionRecord.revoked_at.is_(None))
+        .order_by(SessionRecord.created_at.desc())
+        .limit(30)
+    ).all()
+    return [
+        {
+            "id": str(s.id),
+            "device_info": s.device_info,
+            "ip_address": s.ip_address,
+            "created_at": s.created_at.isoformat(),
+            "expires_at": s.expires_at.isoformat(),
+        }
+        for s in rows
+    ]
+
+
+@router.post("/users/{user_id}/sessions/revoke-all")
+def admin_revoke_user_sessions(
+    user_id: UUID,
+    request: Request,
+    principal: AuthenticatedPrincipal = Depends(require_roles(ROLE_SUPER_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    count = auth_service.admin_revoke_all_user_sessions(
+        db, user_id, principal.user.id, client_ip_from_request(request)
+    )
+    return {"revoked_sessions": count}
+
+
+@router.get("/users/{user_id}/login-activity")
+def admin_user_login_activity(
+    user_id: UUID,
+    limit: int = Query(default=30, ge=1, le=100),
+    principal: AuthenticatedPrincipal = Depends(require_roles(ROLE_SUPER_ADMIN)),
+    db: Session = Depends(get_db),
+):
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    conds = [LoginAttempt.user_id == target.id]
+    if target.email:
+        conds.append(LoginAttempt.identifier == target.email.lower())
+    rows = db.scalars(
+        select(LoginAttempt)
+        .where(or_(*conds))
+        .order_by(LoginAttempt.created_at.desc())
+        .limit(limit)
+    ).all()
+    return [
+        {
+            "id": str(r.id),
+            "identifier": r.identifier,
+            "ip_address": r.ip_address,
+            "user_agent": r.user_agent,
+            "success": bool(r.success),
+            "failure_reason": r.failure_reason,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in rows
+    ]
 
 
 @router.get("/orders", response_model=list[OrderOut])

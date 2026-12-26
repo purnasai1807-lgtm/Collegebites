@@ -318,3 +318,4 @@ def process_custom_qr_webhook(
         "event_id": parsed.event_id,
         "payment_status": payment.status,
     }
+

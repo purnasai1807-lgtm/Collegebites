@@ -107,3 +107,4 @@ class CustomQRRefundUnavailableError(CustomQRError):
         message: str = "Refunds are unavailable until the configured Custom Dynamic UPI QR provider supports and enables them.",
     ) -> None:
         super().__init__(message, code="custom_qr_refund_unavailable", http_status=501, retryable=False)
+

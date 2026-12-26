@@ -38,3 +38,4 @@ def assert_valid_transition(from_status: str, to_status: str) -> str:
     if not can_transition(src, dst):
         raise CustomQRInvalidTransitionError(src, dst)
     return dst
+

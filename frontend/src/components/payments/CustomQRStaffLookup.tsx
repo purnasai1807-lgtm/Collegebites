@@ -117,3 +117,4 @@ export const CustomQRStaffLookup: React.FC<{ canteenId?: string }> = ({ canteenI
     </Card>
   );
 };
+

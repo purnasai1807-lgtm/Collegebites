@@ -121,6 +121,9 @@ def build_user_out(
         user_kind=user.user_kind,
         is_active=user.is_active,
         is_verified=user.is_verified,
+        must_change_password=bool(getattr(user, "must_change_password", False)),
+        password_changed_at=getattr(user, "password_changed_at", None),
+        last_login_at=getattr(user, "last_login_at", None),
         roles=sorted(roles),
         permissions=sorted(perms),
         assigned_canteen_id=assigned_canteen_id,
@@ -627,6 +630,8 @@ def change_user_password(
         raise HTTPException(status_code=400, detail="New password must differ from current password")
     user.password_hash = hash_password(data.new_password)
     now = datetime.now(timezone.utc)
+    user.must_change_password = False
+    user.password_changed_at = now
     other_sessions = db.scalars(
         select(SessionRecord).where(
             SessionRecord.user_id == user.id,
@@ -682,6 +687,8 @@ def confirm_password_reset(db: Session, data: PasswordResetConfirmRequest, ip_ad
 
     rec.used_at = now
     user.password_hash = hash_password(data.new_password)
+    user.must_change_password = False
+    user.password_changed_at = now
     user.locked_until = None
     user.failed_login_attempts = 0
     revoked_sessions = db.scalars(
@@ -908,3 +915,140 @@ def assign_user_roles(
         invalidate_auth_session(sess.id)
     db.refresh(user)
     return build_user_out(db, user)
+
+
+def admin_update_user_email(
+    db: Session,
+    target_user_id: UUID,
+    new_email: str,
+    actor_user_id: UUID,
+    ip_address: Optional[str] = None,
+) -> UserOut:
+    """Super Admin email update with normalization, collision check, and audit log."""
+    user = db.get(User, target_user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    clean_email = new_email.strip().lower()
+    if not clean_email or "@" not in clean_email:
+        raise HTTPException(status_code=400, detail="Valid email address required")
+    dup = db.scalar(select(User).where(User.email == clean_email, User.id != user.id))
+    if dup:
+        raise HTTPException(status_code=409, detail="Another account already uses this email address")
+    prev_email = user.email
+    user.email = clean_email
+    now = datetime.now(timezone.utc)
+    revoked_sessions = list(
+        db.scalars(
+            select(SessionRecord).where(SessionRecord.user_id == user.id, SessionRecord.revoked_at.is_(None))
+        ).all()
+    )
+    for sess in revoked_sessions:
+        sess.revoked_at = now
+    for tok in db.scalars(
+        select(RefreshToken).where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
+    ).all():
+        tok.revoked_at = now
+    record_audit_log(
+        db,
+        action="user.email_updated",
+        entity_type="user",
+        entity_id=str(user.id),
+        actor_user_id=actor_user_id,
+        ip_address=ip_address,
+        details={"previous_email": prev_email, "new_email": clean_email},
+    )
+    db.commit()
+    from app.core.cache import invalidate_auth_session, invalidate_auth_user
+
+    invalidate_auth_user(user.id)
+    for sess in revoked_sessions:
+        invalidate_auth_session(sess.id)
+    db.refresh(user)
+    return build_user_out(db, user)
+
+
+def admin_reset_user_password(
+    db: Session,
+    target_user_id: UUID,
+    new_password: str,
+    must_change_password: bool,
+    actor_user_id: UUID,
+    ip_address: Optional[str] = None,
+) -> UserOut:
+    """Super Admin password reset: Argon2id hash, full session revocation, zero plaintext logs."""
+    user = db.get(User, target_user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    now = datetime.now(timezone.utc)
+    user.password_hash = hash_password(new_password)
+    user.must_change_password = bool(must_change_password)
+    user.password_changed_at = now
+    user.failed_login_attempts = 0
+    user.locked_until = None
+    revoked_sessions = list(
+        db.scalars(
+            select(SessionRecord).where(SessionRecord.user_id == user.id, SessionRecord.revoked_at.is_(None))
+        ).all()
+    )
+    for sess in revoked_sessions:
+        sess.revoked_at = now
+    for tok in db.scalars(
+        select(RefreshToken).where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
+    ).all():
+        tok.revoked_at = now
+    record_audit_log(
+        db,
+        action="user.admin_password_reset",
+        entity_type="user",
+        entity_id=str(user.id),
+        actor_user_id=actor_user_id,
+        ip_address=ip_address,
+        details={"must_change_password": bool(must_change_password), "revoked_sessions": len(revoked_sessions)},
+    )
+    db.commit()
+    from app.core.cache import invalidate_auth_session, invalidate_auth_user
+
+    invalidate_auth_user(user.id)
+    for sess in revoked_sessions:
+        invalidate_auth_session(sess.id)
+    db.refresh(user)
+    return build_user_out(db, user)
+
+
+def admin_revoke_all_user_sessions(
+    db: Session,
+    target_user_id: UUID,
+    actor_user_id: UUID,
+    ip_address: Optional[str] = None,
+) -> int:
+    user = db.get(User, target_user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    now = datetime.now(timezone.utc)
+    revoked_sessions = list(
+        db.scalars(
+            select(SessionRecord).where(SessionRecord.user_id == user.id, SessionRecord.revoked_at.is_(None))
+        ).all()
+    )
+    for sess in revoked_sessions:
+        sess.revoked_at = now
+    for tok in db.scalars(
+        select(RefreshToken).where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
+    ).all():
+        tok.revoked_at = now
+    record_audit_log(
+        db,
+        action="user.sessions_revoked_by_admin",
+        entity_type="user",
+        entity_id=str(user.id),
+        actor_user_id=actor_user_id,
+        ip_address=ip_address,
+        details={"revoked_sessions": len(revoked_sessions)},
+    )
+    db.commit()
+    from app.core.cache import invalidate_auth_session, invalidate_auth_user
+
+    invalidate_auth_user(user.id)
+    for sess in revoked_sessions:
+        invalidate_auth_session(sess.id)
+    return len(revoked_sessions)

@@ -173,3 +173,4 @@ class SettlementRecord:
     status: str
     utr_reference: Optional[str] = None
     details_sanitized: dict[str, Any] = field(default_factory=dict)
+

@@ -284,3 +284,4 @@ def downgrade() -> None:
     ):
         if insp.has_table(tbl):
             op.drop_table(tbl)
+

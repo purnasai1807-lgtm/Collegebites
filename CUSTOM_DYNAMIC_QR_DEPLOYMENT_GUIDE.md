@@ -27,3 +27,4 @@ Tables created (completely separate from Razorpay):
 
 ## Rollback
 Set `CUSTOM_QR_ENABLED=false` to immediately fail closed for new custom QR checkouts while keeping Razorpay and all historical records completely intact.
+

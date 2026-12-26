@@ -45,6 +45,17 @@ export const OrdersUsersTab: React.FC<OrdersUsersTabProps> = ({
   const [tokenSearch, setTokenSearch] = useState("");
   const debouncedTokenSearch = useDebouncedValue(tokenSearch, 300);
 
+  // Super Admin user-management modals (never display existing passwords)
+  const [emailModalUser, setEmailModalUser] = useState<any | null>(null);
+  const [editEmailValue, setEditEmailValue] = useState("");
+  const [resetPwModalUser, setResetPwModalUser] = useState<any | null>(null);
+  const [resetPwValue, setResetPwValue] = useState("");
+  const [resetPwForceChange, setResetPwForceChange] = useState(true);
+  const [activityModalUser, setActivityModalUser] = useState<any | null>(null);
+  const [activityRows, setActivityRows] = useState<any[]>([]);
+  const [userActionBusy, setUserActionBusy] = useState(false);
+
+  const isSuperAdmin = Boolean(user?.roles?.includes("super_admin"));
   const isCollegeAdmin = Boolean(user?.roles?.some((r) => r === "super_admin" || r === "college_admin"));
 
   const { data: orders = [], refetch: refetchOrders } = useQuery<any[]>({
@@ -387,9 +398,10 @@ export const OrdersUsersTab: React.FC<OrdersUsersTabProps> = ({
             return (
               <div key={u.id} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 p-3">
                 <div>
-                  <div className="flex items-center gap-2 font-bold text-sm text-slate-900">
+                  <div className="flex flex-wrap items-center gap-2 font-bold text-sm text-slate-900">
                     <span>{u.full_name}</span>
                     <Badge tone={u.is_active ? "green" : "red"}>{u.is_active ? "Active" : "Suspended"}</Badge>
+                    {u.must_change_password && <Badge tone="amber">Reset Required</Badge>}
                     {(u.roles || []).map((r: string) => (
                       <Badge key={r} tone="slate">
                         {r}
@@ -398,6 +410,7 @@ export const OrdersUsersTab: React.FC<OrdersUsersTabProps> = ({
                   </div>
                   <div className="text-slate-500 mt-0.5">
                     {u.email || u.phone || "No contact"} • Type: {u.user_kind}
+                    {u.last_login_at ? ` • Last login: ${new Date(u.last_login_at).toLocaleString()}` : " • Never logged in"}
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -411,6 +424,7 @@ export const OrdersUsersTab: React.FC<OrdersUsersTabProps> = ({
                     <option value="kitchen_staff">kitchen_staff</option>
                     <option value="pickup_staff">pickup_staff</option>
                     <option value="inventory_manager">inventory_manager</option>
+                    <option value="food_safety_inspector">food_safety_inspector</option>
                     <option value="canteen_manager">canteen_manager</option>
                     <option value="college_admin">college_admin</option>
                     <option value="super_admin">super_admin</option>
@@ -446,6 +460,60 @@ export const OrdersUsersTab: React.FC<OrdersUsersTabProps> = ({
                     >
                       Permissions ({u.permissions?.length || 0})
                     </Button>
+                  )}
+                  {isSuperAdmin && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setEmailModalUser(u);
+                          setEditEmailValue(u.email || "");
+                        }}
+                      >
+                        Email
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setResetPwModalUser(u);
+                          setResetPwValue("");
+                          setResetPwForceChange(true);
+                        }}
+                      >
+                        Reset PW
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={async () => {
+                          try {
+                            const res = await api.get(`/admin/users/${u.id}/login-activity?limit=20`);
+                            setActivityRows(res.data || []);
+                            setActivityModalUser(u);
+                          } catch (err) {
+                            pushToast(getApiError(err, "Failed to load login activity"), "error");
+                          }
+                        }}
+                      >
+                        Activity
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={async () => {
+                          try {
+                            const res = await api.post(`/admin/users/${u.id}/sessions/revoke-all`);
+                            pushToast(`Revoked ${res.data.revoked_sessions} active session(s)`, "info");
+                          } catch (err) {
+                            pushToast(getApiError(err, "Failed to revoke sessions"), "error");
+                          }
+                        }}
+                      >
+                        Revoke Sessions
+                      </Button>
+                    </>
                   )}
                   <Button
                     size="sm"
@@ -605,6 +673,127 @@ export const OrdersUsersTab: React.FC<OrdersUsersTabProps> = ({
           </div>
         )}
       </Card>
+
+      <Modal
+        open={Boolean(emailModalUser)}
+        onClose={() => setEmailModalUser(null)}
+        title={`Update Email • ${emailModalUser?.full_name || ""}`}
+      >
+        {emailModalUser && (
+          <form
+            className="space-y-3 text-xs"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setUserActionBusy(true);
+              try {
+                await api.patch(`/admin/users/${emailModalUser.id}/email`, { email: editEmailValue.trim() });
+                pushToast("Email updated and existing sessions revoked.", "success");
+                setEmailModalUser(null);
+                refetchUsers();
+                refetchOwners();
+              } catch (err) {
+                pushToast(getApiError(err, "Failed to update email"), "error");
+              } finally {
+                setUserActionBusy(false);
+              }
+            }}
+          >
+            <Input
+              type="email"
+              required
+              value={editEmailValue}
+              onChange={(e) => setEditEmailValue(e.target.value)}
+              placeholder="new-email@example.com"
+            />
+            <Button type="submit" variant="primary" className="w-full" disabled={userActionBusy}>
+              {userActionBusy ? "Saving..." : "Save Email"}
+            </Button>
+          </form>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean(resetPwModalUser)}
+        onClose={() => setResetPwModalUser(null)}
+        title={`Reset Password • ${resetPwModalUser?.full_name || ""}`}
+      >
+        {resetPwModalUser && (
+          <form
+            className="space-y-3 text-xs"
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setUserActionBusy(true);
+              try {
+                await api.post(`/admin/users/${resetPwModalUser.id}/reset-password`, {
+                  new_password: resetPwValue,
+                  must_change_password: resetPwForceChange,
+                });
+                pushToast("Password reset securely & all active sessions revoked.", "success");
+                setResetPwModalUser(null);
+                setResetPwValue("");
+                refetchUsers();
+              } catch (err) {
+                pushToast(getApiError(err, "Failed to reset password"), "error");
+              } finally {
+                setUserActionBusy(false);
+              }
+            }}
+          >
+            <p className="text-slate-500">
+              Existing passwords are never stored or displayed. Setting a new password revokes all active sessions for this user.
+            </p>
+            <Input
+              type="password"
+              required
+              minLength={8}
+              value={resetPwValue}
+              onChange={(e) => setResetPwValue(e.target.value)}
+              placeholder="New password (8+ chars)"
+            />
+            <label className="flex items-center gap-2 font-semibold text-slate-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={resetPwForceChange}
+                onChange={(e) => setResetPwForceChange(e.target.checked)}
+              />
+              Force password change on next login
+            </label>
+            <Button type="submit" variant="primary" className="w-full" disabled={userActionBusy}>
+              {userActionBusy ? "Resetting..." : "Reset Password"}
+            </Button>
+          </form>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean(activityModalUser)}
+        onClose={() => setActivityModalUser(null)}
+        title={`Login Activity • ${activityModalUser?.full_name || ""}`}
+        maxWidth="max-w-xl"
+      >
+        <div className="space-y-2 max-h-80 overflow-y-auto text-xs">
+          {activityRows.length === 0 ? (
+            <div className="py-4 text-center text-slate-400">No recorded login attempts yet.</div>
+          ) : (
+            activityRows.map((a) => (
+              <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 px-3 py-2">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <Badge tone={a.success ? "green" : "red"}>{a.success ? "SUCCESS" : "FAILED"}</Badge>
+                    <span className="font-mono text-[11px] text-slate-700">{a.identifier}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 mt-0.5">
+                    IP: {a.ip_address || "unknown"} {a.failure_reason ? `• ${a.failure_reason}` : ""}
+                  </div>
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  {a.created_at ? new Date(a.created_at).toLocaleString() : ""}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+      </Modal>
 
       <ConfirmModal
         open={Boolean(cancelOrderTarget)}

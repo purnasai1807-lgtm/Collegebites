@@ -304,3 +304,4 @@ async def custom_qr_webhook_endpoint(
         headers=headers,
         request_ip=client_ip_from_request(request),
     )
+

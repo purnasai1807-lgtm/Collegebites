@@ -55,3 +55,4 @@ def record_custom_qr_audit(
             },
         )
     return entry
+

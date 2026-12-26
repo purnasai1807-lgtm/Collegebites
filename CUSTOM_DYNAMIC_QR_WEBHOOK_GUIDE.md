@@ -22,3 +22,4 @@ Implemented in `backend/app/payments/custom_qr/webhook.py`:
 6. Verifies **merchant reference, exact amount, currency, merchant ID, and provider transaction reference**.
 7. Any discrepancy or late payment on a cancelled order is quarantined in `REVIEW_REQUIRED` inside `custom_qr_reconciliations` (never silently discarded).
 8. Only strictly verified `SUCCESS` events confirm the order, deduct inventory, and generate a single daily IST pickup token (`CB-YYYYMMDD-NNN`).
+

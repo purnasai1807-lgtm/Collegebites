@@ -35,6 +35,7 @@ _OWNER_ALLOWED_EXACT_PATHS = (
     "/api/v1/auth/logout",
     "/api/v1/auth/me",
     "/api/v1/auth/refresh",
+    "/api/v1/auth/change-password",
 )
 
 ALL_ROLES = [

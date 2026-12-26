@@ -34,3 +34,4 @@ All credentials live strictly server-side in environment variables (never in fro
 Open **Admin Console → Custom UPI QR → Provider Config** (or call `GET /api/v1/payments/custom-qr/admin/config`) to inspect readiness flags, missing variable names, HTTPS enforcement, and webhook URL without exposing secret values.
 
 > Note: After reviewing the selected provider's official documentation, remove any variables that provider does not require.
+

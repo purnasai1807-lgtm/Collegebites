@@ -52,3 +52,4 @@ class CustomQRReconcileBatchRequest(BaseModel):
 class CustomQRSettlementSyncRequest(BaseModel):
     start_date: date
     end_date: date
+

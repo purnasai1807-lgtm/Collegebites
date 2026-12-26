@@ -401,3 +401,4 @@ def get_custom_qr_provider() -> CustomQRProvider:
             merchant_id=settings.CUSTOM_QR_MERCHANT_ID or "TEST_MERCHANT",
         )
     return UnconfiguredCustomQRProvider()
+

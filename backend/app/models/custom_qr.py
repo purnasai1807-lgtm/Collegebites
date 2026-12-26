@@ -302,3 +302,4 @@ class CustomQRPaymentAuditLog(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     new_status: Mapped[Optional[str]] = mapped_column(String(32))
     ip_address: Mapped[Optional[str]] = mapped_column(String(64))
     details_sanitized: Mapped[dict] = mapped_column(JSON, nullable=False, default=dict)
+

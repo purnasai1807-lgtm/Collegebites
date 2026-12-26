@@ -177,3 +177,4 @@ export interface CustomQRAuditLog {
   details_sanitized: Record<string, unknown>;
   created_at?: string | null;
 }
+

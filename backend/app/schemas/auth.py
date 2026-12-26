@@ -62,6 +62,9 @@ class UserOut(ORMModel):
     user_kind: str
     is_active: bool
     is_verified: bool
+    must_change_password: bool = False
+    password_changed_at: Optional[datetime] = None
+    last_login_at: Optional[datetime] = None
     roles: list[str] = []
     permissions: list[str] = []
     assigned_canteen_id: Optional[UUID] = None
@@ -101,3 +104,12 @@ class UserRoleAssignRequest(BaseModel):
     role_names: list[str] = Field(min_length=1)
     canteen_id: Optional[UUID] = None
     is_active: Optional[bool] = None
+
+
+class AdminUpdateUserEmailRequest(BaseModel):
+    email: EmailStr
+
+
+class AdminResetUserPasswordRequest(BaseModel):
+    new_password: str = Field(min_length=8, max_length=128)
+    must_change_password: bool = True

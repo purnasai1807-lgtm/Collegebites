@@ -16,3 +16,4 @@ This guide describes how to activate the independent **Custom Dynamic UPI QR** p
 6. **Register the webhook URL** `<PUBLIC_URL>/api/webhooks/custom-qr` in your provider dashboard (see `CUSTOM_DYNAMIC_QR_WEBHOOK_GUIDE.md`).
 7. **Run sandbox verification** (see `CUSTOM_DYNAMIC_QR_TESTING_GUIDE.md`).
 8. **Switch to live mode** once sandbox verification passes (`CUSTOM_QR_ENVIRONMENT=live`, `CUSTOM_QR_ENABLED=true`).
+

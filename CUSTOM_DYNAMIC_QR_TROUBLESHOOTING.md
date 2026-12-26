@@ -10,3 +10,4 @@
 | Refund returns `501` | Provider does not support refunds or `CUSTOM_QR_SUPPORTS_REFUNDS=false` | Confirm provider refund API support before enabling `CUSTOM_QR_SUPPORTS_REFUNDS=true` |
 | `CUSTOM_QR_ALLOW_MOCK` ignored | App running in `production` or `staging` | Intentional security safeguard — real provider credentials are required outside dev/test |
 | Razorpay stopped working? | Should never happen (completely isolated subsystem) | Verify `RAZORPAY_*` env vars remain untouched; Custom QR uses only `CUSTOM_QR_*` vars and `/api/webhooks/custom-qr` |
+

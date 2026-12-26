@@ -245,3 +245,4 @@ def get_last_successful_payment_at(db: Session) -> Optional[datetime]:
         .order_by(desc(CustomQRPayment.verified_at))
         .limit(1)
     )
+

@@ -311,3 +311,4 @@ export const CustomQRCheckoutCard: React.FC<CustomQRCheckoutCardProps> = ({
     </Card>
   );
 };
+

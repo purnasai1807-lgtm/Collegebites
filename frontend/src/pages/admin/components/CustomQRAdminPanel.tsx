@@ -473,3 +473,4 @@ export const CustomQRAdminPanel: React.FC<{ activeCanteenId?: string; isCollegeA
     </div>
   );
 };
+

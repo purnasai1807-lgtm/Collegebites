@@ -94,3 +94,4 @@ class CustomQRHttpClient:
 
     def sanitize_payload(self, payload: dict[str, Any]) -> dict[str, Any]:
         return scrub_sensitive_data(payload)
+

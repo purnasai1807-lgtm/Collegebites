@@ -25,3 +25,4 @@ def build_checkout_idempotency_key(raw_key: str | None, user_id: UUID | None) ->
         return None
     scope = str(user_id) if user_id else "guest"
     return f"cqr:{scope}:{raw_key.strip()}"[:140]
+

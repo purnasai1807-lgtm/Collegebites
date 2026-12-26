@@ -147,6 +147,10 @@ def _schema_needs_sync(insp) -> bool:
         nf_idx = {i["name"] for i in insp.get_indexes("notifications")}
         if "uq_notifications_dedup_key" not in nf_idx:
             return True
+    if insp.has_table("users"):
+        user_cols = {c["name"] for c in insp.get_columns("users")}
+        if "must_change_password" not in user_cols or "password_changed_at" not in user_cols:
+            return True
     if not insp.has_table("automation_events"):
         return True
     return False
@@ -590,6 +594,21 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
                         "CREATE UNIQUE INDEX IF NOT EXISTS uq_notifications_dedup_key ON notifications (dedup_key) WHERE dedup_key IS NOT NULL",
                     ],
                 )
+
+
+        # 7. Sync first-login password security columns on users (migration c3f4a5b6d7e8)
+        if insp.has_table("users"):
+            u_cols = {c["name"] for c in insp.get_columns("users")}
+            bool_false = "FALSE" if dialect == "postgresql" else "0"
+            for col_name, col_def in (
+                ("must_change_password", f"BOOLEAN NOT NULL DEFAULT {bool_false}"),
+                ("password_changed_at", ts_type),
+            ):
+                if col_name not in u_cols:
+                    if dialect == "postgresql":
+                        conn.execute(text(f"ALTER TABLE users ADD COLUMN IF NOT EXISTS {col_name} {col_def}"))
+                    else:
+                        conn.execute(text(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}"))
 
 
 def ensure_default_college_owner_if_missing(target_engine: Engine) -> bool:
