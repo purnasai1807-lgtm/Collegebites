@@ -116,6 +116,13 @@ class Settings(BaseSettings):
     CUSTOM_QR_ALLOW_MOCK: bool = False
 
     EMAIL_PROVIDER: str = ""
+    BREVO_API_KEY: str = ""
+    BREVO_SENDER_EMAIL: str = ""
+    BREVO_SENDER_NAME: str = "CollegeBites"
+    OTP_SECRET: str = ""
+    OTP_EXPIRY_MINUTES: int = 5
+    OTP_MAX_ATTEMPTS: int = 5
+    OTP_RESEND_COOLDOWN_SECONDS: int = 60
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587
     SMTP_USER: str = ""
@@ -125,6 +132,21 @@ class Settings(BaseSettings):
     SMTP_FROM_EMAIL: str = "noreply@collegebites.edu"
     RESEND_API_KEY: str = ""
     SENDGRID_API_KEY: str = ""
+
+    @property
+    def effective_otp_secret(self) -> str:
+        val = (self.OTP_SECRET or "").strip()
+        if val:
+            return val
+        return self.SECRET_KEY
+
+    @property
+    def effective_brevo_sender_email(self) -> str:
+        return (self.BREVO_SENDER_EMAIL or self.effective_smtp_from or "").strip()
+
+    @property
+    def effective_brevo_sender_name(self) -> str:
+        return (self.BREVO_SENDER_NAME or "CollegeBites").strip() or "CollegeBites"
 
     @property
     def effective_smtp_user(self) -> str:

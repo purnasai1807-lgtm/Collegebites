@@ -14,6 +14,7 @@ from app.models.college import (
 )
 from app.models.auth import (
     CustomerProfile,
+    EmailOtpCode,
     PasswordResetToken,
     Permission,
     RefreshToken,
@@ -222,6 +223,7 @@ __all__ = [
     "SessionRecord",
     "RefreshToken",
     "PasswordResetToken",
+    "EmailOtpCode",
     "FoodCategory",
     "FoodItem",
     "FoodImage",

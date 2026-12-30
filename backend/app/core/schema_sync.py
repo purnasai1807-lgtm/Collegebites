@@ -178,6 +178,7 @@ def _schema_needs_sync(insp) -> bool:
         "refund_transactions",
         "order_payment_events",
         "inventory_transactions",
+        "email_otp_codes",
     ):
         if not insp.has_table(sr_tbl):
             return True
@@ -302,6 +303,10 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
     RefundTransaction.__table__.create(bind=target_engine, checkfirst=True)
     OrderPaymentEvent.__table__.create(bind=target_engine, checkfirst=True)
     InventoryTransaction.__table__.create(bind=target_engine, checkfirst=True)
+
+    from app.models.auth import EmailOtpCode
+
+    EmailOtpCode.__table__.create(bind=target_engine, checkfirst=True)
 
     with target_engine.begin() as conn:
         if dialect == "postgresql":

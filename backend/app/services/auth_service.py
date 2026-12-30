@@ -216,6 +216,19 @@ def register_customer(
     if not customer_role:
         raise HTTPException(status_code=500, detail="System roles not initialized")
 
+    is_email_verified = True
+    if data.email and data.email_verification_token:
+        from app.services.email_otp_service import consume_registration_verification_token
+
+        if not consume_registration_verification_token(
+            db, email=data.email.lower(), raw_token=data.email_verification_token
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid or expired email verification token. Please verify your email again.",
+            )
+        is_email_verified = True
+
     user = User(
         email=data.email.lower() if data.email else None,
         phone=data.phone.strip() if data.phone else None,
@@ -223,7 +236,7 @@ def register_customer(
         password_hash=hash_password(data.password),
         user_kind="customer",
         is_active=True,
-        is_verified=True,
+        is_verified=is_email_verified,
     )
     db.add(user)
     db.flush()

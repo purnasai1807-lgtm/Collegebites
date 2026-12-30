@@ -15,6 +15,12 @@ from app.core.permissions import (
 from app.models.auth import SessionRecord
 from app.schemas.auth import (
     ChangePasswordRequest,
+    EmailOtpPasswordResetConfirmRequest,
+    EmailOtpSendRequest,
+    EmailOtpSendResponse,
+    EmailOtpStatusResponse,
+    EmailOtpVerifyRequest,
+    EmailOtpVerifyResponse,
     LoginRequest,
     MfaEnrollConfirmRequest,
     MfaEnrollRequest,
@@ -29,7 +35,7 @@ from app.schemas.auth import (
     UserOut,
 )
 from app.schemas.common import MessageResponse
-from app.services import auth_service, security_service
+from app.services import auth_service, email_otp_service, security_service
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
 
@@ -168,6 +174,69 @@ def password_reset_request(payload: PasswordResetRequest, request: Request, db: 
 def password_reset_confirm(payload: PasswordResetConfirmRequest, request: Request, db: Session = Depends(get_db)):
     auth_service.confirm_password_reset(db, payload, ip_address=client_ip_from_request(request))
     return MessageResponse(message="Password reset successfully")
+
+
+# --- Brevo Transactional Email OTP Endpoints (separate from removed legacy SMS OTP routes) ---
+
+@router.get("/email-otp/status", response_model=EmailOtpStatusResponse)
+def email_otp_status(response: Response):
+    set_private_no_store(response)
+    return email_otp_service.get_email_otp_status()
+
+
+@router.post("/email-otp/send", response_model=EmailOtpSendResponse)
+@limiter.limit("6/minute")
+def email_otp_send(
+    payload: EmailOtpSendRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    set_private_no_store(response)
+    return email_otp_service.send_email_otp(
+        db,
+        email=str(payload.email),
+        purpose=payload.purpose,
+        ip_address=client_ip_from_request(request),
+    )
+
+
+@router.post("/email-otp/verify", response_model=EmailOtpVerifyResponse)
+@limiter.limit("12/minute")
+def email_otp_verify(
+    payload: EmailOtpVerifyRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    set_private_no_store(response)
+    return email_otp_service.verify_email_otp(
+        db,
+        email=str(payload.email),
+        purpose=payload.purpose,
+        otp_code=payload.otp_code,
+        ip_address=client_ip_from_request(request),
+    )
+
+
+@router.post("/email-otp/password-reset/confirm", response_model=MessageResponse)
+@limiter.limit("8/minute")
+def email_otp_password_reset_confirm(
+    payload: EmailOtpPasswordResetConfirmRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    set_private_no_store(response)
+    email_otp_service.confirm_password_reset_via_otp(
+        db,
+        email=str(payload.email),
+        new_password=payload.new_password,
+        otp_code=payload.otp_code,
+        verification_token=payload.verification_token,
+        ip_address=client_ip_from_request(request),
+    )
+    return MessageResponse(message="Password reset successfully. Please sign in with your new password.")
 
 
 @router.get("/sessions")

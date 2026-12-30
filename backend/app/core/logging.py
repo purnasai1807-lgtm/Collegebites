@@ -35,6 +35,10 @@ _SENSITIVE_KEY_TOKENS = (
     "x_custom_qr_signature",
     "upi_pin",
     "otp",
+    "otp_code",
+    "otp_secret",
+    "brevo_api_key",
+    "api-key",
     "mfa_secret",
     "mfa_pending_secret",
     "mfa_challenge_token",
@@ -46,6 +50,7 @@ _SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?i)(Bearer\s+)[A-Za-z0-9\-._~+/]+=*"), r"\1[REDACTED]"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[REDACTED_JWT]"),
     (re.compile(r"\brzp_(?:live|test)_[A-Za-z0-9]{8,}\b"), "[REDACTED_RZP_KEY]"),
+    (re.compile(r"\bxkeysib-[A-Za-z0-9\-_]{16,}\b"), "[REDACTED_BREVO_KEY]"),
     (re.compile(r"(?i)((?:postgres(?:ql)?|redis|rediss|amqp)://[^:\s/]+:)([^@\s]+)(@)"), r"\1[REDACTED]\3"),
     (
         re.compile(

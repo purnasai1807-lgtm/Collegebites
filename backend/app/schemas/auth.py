@@ -16,6 +16,7 @@ class RegisterCustomerRequest(BaseModel):
     department: Optional[str] = Field(default=None, max_length=120)
     dietary_preference: Optional[str] = Field(default=None, max_length=32)
     referral_code: Optional[str] = Field(default=None, max_length=24)
+    email_verification_token: Optional[str] = Field(default=None, max_length=256)
 
     @model_validator(mode="after")
     def validate_contact(self):
@@ -53,6 +54,48 @@ class PasswordResetRequestResponse(BaseModel):
 class PasswordResetConfirmRequest(BaseModel):
     token: str = Field(min_length=16, max_length=256)
     new_password: str = Field(min_length=8, max_length=128)
+
+
+class EmailOtpStatusResponse(BaseModel):
+    configured: bool
+    provider: Optional[str] = None
+    expiry_minutes: int
+    max_attempts: int
+    resend_cooldown_seconds: int
+
+
+class EmailOtpSendRequest(BaseModel):
+    email: EmailStr
+    purpose: str = Field(pattern="^(register_verify|password_reset)$")
+
+
+class EmailOtpSendResponse(BaseModel):
+    sent: bool
+    configured: bool
+    message: str
+    expires_in_minutes: int
+    resend_cooldown_seconds: int
+
+
+class EmailOtpVerifyRequest(BaseModel):
+    email: EmailStr
+    purpose: str = Field(pattern="^(register_verify|password_reset)$")
+    otp_code: str = Field(min_length=6, max_length=12)
+
+
+class EmailOtpVerifyResponse(BaseModel):
+    verified: bool
+    purpose: str
+    account_activated: bool = False
+    verification_token: Optional[str] = None
+    message: str
+
+
+class EmailOtpPasswordResetConfirmRequest(BaseModel):
+    email: EmailStr
+    new_password: str = Field(min_length=8, max_length=128)
+    otp_code: Optional[str] = Field(default=None, max_length=12)
+    verification_token: Optional[str] = Field(default=None, max_length=256)
 
 
 class UserOut(ORMModel):

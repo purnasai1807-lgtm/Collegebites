@@ -5,6 +5,7 @@ import { api, getApiError } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import { BrandLogo } from "../../components/branding/BrandLogo";
 import { MfaChallengePanel, type MfaAuthSuccessPayload } from "../../components/auth/MfaChallengePanel";
+import { PasswordResetOtpPanel, RegisterEmailOtpBox, useEmailOtpStatus } from "../../components/auth/EmailOtpPanel";
 import { Badge, Button, Card, Input, useToast } from "../../components/ui/Primitives";
 import { isCollegeOwnerUser } from "../owner/OwnerFormatters";
 
@@ -38,9 +39,12 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
   const [referralCode, setReferralCode] = useState("");
   const [loading, setLoading] = useState(false);
   const [mfaChallenge, setMfaChallenge] = useState<{ token: string; setupRequired: boolean; redirectPath?: string } | null>(null);
+  const otpStatus = useEmailOtpStatus();
+  const [emailVerificationToken, setEmailVerificationToken] = useState<string | null>(null);
 
-  // Secure non-OTP password recovery state (signed email reset link / token)
+  // Password recovery state (primary: Brevo Email OTP; secondary fallback: signed email reset link)
   const [resetOpen, setResetOpen] = useState(initialMode === "reset" || Boolean(urlToken));
+  const [legacyResetOpen, setLegacyResetOpen] = useState(Boolean(urlToken));
   const [resetIdentifier, setResetIdentifier] = useState("");
   const [resetToken, setResetToken] = useState(urlToken);
   const [resetNewPw, setResetNewPw] = useState("");
@@ -50,6 +54,7 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
     if (urlToken) {
       setResetToken(urlToken);
       setResetOpen(true);
+      setLegacyResetOpen(true);
     }
   }, [urlToken]);
 
@@ -125,6 +130,7 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
         college_id_number: collegeId || null,
         department: department || null,
         referral_code: referralCode.trim() || null,
+        email_verification_token: emailVerificationToken || null,
       });
       setAuth(res.data.access_token, res.data.refresh_token, res.data.user);
       pushToast("Account created! Welcome to your Student Dashboard.", "success");
@@ -185,7 +191,7 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
                   <label htmlFor="auth-fullname" className="mb-1 block text-xs font-bold text-slate-700">Full Name *</label>
                   <Input id="auth-fullname" required value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Aarav Sharma" />
                 </div>
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label htmlFor="auth-email" className="mb-1 block text-xs font-bold text-slate-700">Email</label>
                     <Input id="auth-email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@college.edu" />
@@ -195,7 +201,14 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
                     <Input id="auth-phone" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+919876543210" />
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-3">
+                <RegisterEmailOtpBox
+                  email={email}
+                  otpStatus={otpStatus}
+                  verifiedToken={emailVerificationToken}
+                  onVerified={(tok) => setEmailVerificationToken(tok)}
+                  onResetVerification={() => setEmailVerificationToken(null)}
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label htmlFor="auth-roll" className="mb-1 block text-xs font-bold text-slate-700">Roll / ID (Optional)</label>
                     <Input id="auth-roll" value={collegeId} onChange={(e) => setCollegeId(e.target.value)} placeholder="25AG1A6767" />
@@ -260,80 +273,102 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
           )}
 
           {resetOpen && (
-            <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-2.5 text-xs">
+            <div className="mt-4 rounded-2xl border border-slate-200 bg-slate-50 p-4 space-y-3 text-xs">
               <div className="flex items-center justify-between font-bold text-slate-900">
-                <span>Password Recovery (Secure Reset Link)</span>
+                <span>Password Recovery (Email OTP)</span>
                 <button type="button" onClick={() => setResetOpen(false)} className="text-slate-400 hover:text-slate-700">
                   Close
                 </button>
               </div>
-              <div className="flex gap-2">
-                <Input
-                  aria-label="Account email or mobile for password reset"
-                  value={resetIdentifier}
-                  onChange={(e) => setResetIdentifier(e.target.value)}
-                  placeholder="Registered email or mobile"
-                />
-                <Button
+              <PasswordResetOtpPanel
+                initialEmail={resetIdentifier || identifier}
+                otpStatus={otpStatus}
+                onSuccess={() => setResetOpen(false)}
+              />
+              <div className="border-t border-slate-200 pt-2.5">
+                <button
                   type="button"
-                  size="sm"
-                  variant="outline"
-                  disabled={loading || resetIdentifier.trim().length < 3}
-                  onClick={async () => {
-                    setLoading(true);
-                    try {
-                      const res = await api.post("/auth/password-reset/request", { identifier: resetIdentifier.trim() });
-                      setResetInfoMsg(res.data.message);
-                      pushToast("Password reset request processed.", "info");
-                    } catch (err) {
-                      pushToast(getApiError(err), "error");
-                    } finally {
-                      setLoading(false);
-                    }
-                  }}
+                  onClick={() => setLegacyResetOpen((v) => !v)}
+                  className="text-[11px] font-bold text-[#76010d] hover:underline"
                 >
-                  Send Link
-                </Button>
+                  {legacyResetOpen ? "Hide reset link token option" : "Have a signed reset link token instead?"}
+                </button>
+                {legacyResetOpen && (
+                  <div className="mt-2.5 space-y-2">
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <Input
+                        aria-label="Account email or mobile for password reset"
+                        value={resetIdentifier}
+                        onChange={(e) => setResetIdentifier(e.target.value)}
+                        placeholder="Registered email or mobile"
+                        className="bg-white"
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={loading || resetIdentifier.trim().length < 3}
+                        onClick={async () => {
+                          setLoading(true);
+                          try {
+                            const res = await api.post("/auth/password-reset/request", { identifier: resetIdentifier.trim() });
+                            setResetInfoMsg(res.data.message);
+                            pushToast("Password reset request processed.", "info");
+                          } catch (err) {
+                            pushToast(getApiError(err), "error");
+                          } finally {
+                            setLoading(false);
+                          }
+                        }}
+                        className="sm:w-auto w-full shrink-0"
+                      >
+                        Send Link
+                      </Button>
+                    </div>
+                    {resetInfoMsg && <div className="rounded-lg bg-white border border-slate-200 p-2 text-[11px] text-slate-700">{resetInfoMsg}</div>}
+                    <Input
+                      aria-label="Password reset token"
+                      value={resetToken}
+                      onChange={(e) => setResetToken(e.target.value)}
+                      placeholder="Paste reset token from email link"
+                      className="bg-white"
+                    />
+                    <Input
+                      aria-label="New password"
+                      type="password"
+                      value={resetNewPw}
+                      onChange={(e) => setResetNewPw(e.target.value)}
+                      placeholder="New password (8+ chars)"
+                      className="bg-white"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="w-full"
+                      disabled={loading || resetToken.trim().length < 16 || resetNewPw.length < 8}
+                      onClick={async () => {
+                        setLoading(true);
+                        try {
+                          await api.post("/auth/password-reset/confirm", {
+                            token: resetToken.trim(),
+                            new_password: resetNewPw,
+                          });
+                          pushToast("Password updated! Sign in with your new password.", "success");
+                          setResetOpen(false);
+                          setResetToken("");
+                          setResetNewPw("");
+                        } catch (err) {
+                          pushToast(getApiError(err), "error");
+                        } finally {
+                          setLoading(false);
+                        }
+                      }}
+                    >
+                      Confirm New Password
+                    </Button>
+                  </div>
+                )}
               </div>
-              {resetInfoMsg && <div className="rounded-lg bg-white border border-slate-200 p-2 text-[11px] text-slate-700">{resetInfoMsg}</div>}
-              <Input
-                aria-label="Password reset token"
-                value={resetToken}
-                onChange={(e) => setResetToken(e.target.value)}
-                placeholder="Paste reset token from email link"
-              />
-              <Input
-                aria-label="New password"
-                type="password"
-                value={resetNewPw}
-                onChange={(e) => setResetNewPw(e.target.value)}
-                placeholder="New password (8+ chars)"
-              />
-              <Button
-                type="button"
-                size="sm"
-                className="w-full"
-                disabled={loading || resetToken.trim().length < 16 || resetNewPw.length < 8}
-                onClick={async () => {
-                  setLoading(true);
-                  try {
-                    await api.post("/auth/password-reset/confirm", {
-                      token: resetToken.trim(),
-                      new_password: resetNewPw,
-                    });
-                    pushToast("Password updated! Sign in with your new password.", "success");
-                    setResetOpen(false);
-                    setResetToken("");
-                    setResetNewPw("");
-                  } catch (err) {
-                    pushToast(getApiError(err), "error");
-                  } finally {
-                    setLoading(false);
-                  }
-                }}
-              >
-                Confirm New Password
-              </Button>
             </div>
           )}
 

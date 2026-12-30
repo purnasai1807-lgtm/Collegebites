@@ -20,6 +20,9 @@ def cleanup_expired_auth_artifacts(db: Session) -> dict[str, int]:
     reset_res = db.execute(delete(PasswordResetToken).where(PasswordResetToken.expires_at < now))
     tok_res = db.execute(delete(RefreshToken).where(RefreshToken.expires_at < now))
     sess_res = db.execute(delete(SessionRecord).where(SessionRecord.expires_at < now))
+    from app.services.email_otp_service import cleanup_expired_email_otps
+
+    deleted_otps = cleanup_expired_email_otps(db)
     meal_res = db.execute(
         update(StudentMealSubscription)
         .where(
@@ -35,6 +38,7 @@ def cleanup_expired_auth_artifacts(db: Session) -> dict[str, int]:
         "deleted_password_reset_tokens": int(reset_res.rowcount or 0),
         "deleted_refresh_tokens": int(tok_res.rowcount or 0),
         "deleted_sessions": int(sess_res.rowcount or 0),
+        "deleted_email_otps": int(deleted_otps),
         "released_expired_slots": int(released_slots),
         "expired_meal_subscriptions": int(meal_res.rowcount or 0),
     }

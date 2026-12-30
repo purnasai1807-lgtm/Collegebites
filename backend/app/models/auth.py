@@ -188,3 +188,30 @@ class PasswordResetToken(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     invalidated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+
+
+class EmailOtpCode(Base, UUIDPrimaryKeyMixin, TimestampMixin):
+    """Hashed, single-use, expiring 6-digit email OTP storage for verification & password reset."""
+
+    __tablename__ = "email_otp_codes"
+    __table_args__ = (
+        Index("ix_email_otp_email_purpose_created", "email", "purpose", "created_at"),
+        Index("ix_email_otp_expires_at", "expires_at"),
+        Index("ix_email_otp_ip_created", "ip_address", "created_at"),
+    )
+
+    email: Mapped[str] = mapped_column(String(160), nullable=False, index=True)
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    purpose: Mapped[str] = mapped_column(String(32), nullable=False, index=True)  # register_verify | password_reset
+    otp_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    max_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=5, server_default="5")
+    ip_address: Mapped[Optional[str]] = mapped_column(String(64))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    verified_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    used_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    invalidated_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    verification_token_hash: Mapped[Optional[str]] = mapped_column(String(128), nullable=True, unique=True, index=True)
+    verification_token_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
