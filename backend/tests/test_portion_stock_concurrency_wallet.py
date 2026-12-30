@@ -12,7 +12,7 @@ import json
 import threading
 from decimal import Decimal
 from urllib.parse import urlparse
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
@@ -167,7 +167,8 @@ def test_two_simultaneous_payments_for_one_item_postgresql(client: TestClient):
     def confirm_worker(order_dict: dict, user_id_str: str, pay_id: str):
         db = TestingSessionLocal()
         try:
-            ord_row = db.scalar(select(Order).where(Order.id == order_dict["id"]).with_for_update())
+            oid = UUID(order_dict["id"])
+            ord_row = db.scalar(select(Order).where(Order.id == oid).with_for_update())
             pay_row = db.scalar(select(Payment).where(Payment.order_id == ord_row.id).with_for_update())
             barrier.wait(timeout=10)
             out = payment_service._finalize_confirmed_payment(
@@ -206,9 +207,9 @@ def test_two_simultaneous_payments_for_one_item_postgresql(client: TestClient):
     assert losers[0]["refund_status"] == "COMPLETED"
 
     with TestingSessionLocal() as db:
-        fi = db.get(FoodItem, item["id"])
+        fi = db.get(FoodItem, UUID(item["id"]))
         assert fi.available_portions == 0
-        loser_uid = losers[0]["customer_id"]
+        loser_uid = UUID(losers[0]["customer_id"])
         w = db.scalar(select(Wallet).where(Wallet.user_id == loser_uid))
         assert w is not None and w.balance == Decimal("120.00")
         refund_txs = db.scalars(
@@ -320,7 +321,7 @@ def test_two_simultaneous_wallet_payments_with_money_for_only_one_postgresql(cli
         db = TestingSessionLocal()
         try:
             barrier.wait(timeout=10)
-            out = payment_service.pay_order_with_wallet(db, order_id=order_id, user_id=user_id)
+            out = payment_service.pay_order_with_wallet(db, order_id=UUID(order_id), user_id=UUID(user_id))
             with lock:
                 outcomes.append(f"ok:{out.status}")
         except HTTPException as exc:
@@ -343,17 +344,18 @@ def test_two_simultaneous_wallet_payments_with_money_for_only_one_postgresql(cli
     assert len(fails) == 1, outcomes
 
     with TestingSessionLocal() as db:
-        w = db.scalar(select(Wallet).where(Wallet.user_id == s1["user"]["id"]))
+        s1_uid = UUID(s1["user"]["id"])
+        w = db.scalar(select(Wallet).where(Wallet.user_id == s1_uid))
         assert w.balance == Decimal("0.00")
         purchases = db.scalars(
             select(WalletTransaction).where(
-                WalletTransaction.user_id == s1["user"]["id"],
+                WalletTransaction.user_id == s1_uid,
                 WalletTransaction.entry_type == "purchase",
             )
         ).all()
         assert len(purchases) == 1
         # Stock must be decremented ONLY once (5 -> 4), proving failed wallet debit rolled back stock!
-        fi = db.get(FoodItem, item["id"])
+        fi = db.get(FoodItem, UUID(item["id"]))
         assert fi.available_portions == 4
 
 
@@ -386,7 +388,7 @@ def test_duplicate_webhook_for_order_and_wallet_topup(client: TestClient):
     assert w2.status_code == 200 and w2.json()["status"] == "already_processed"
 
     with TestingSessionLocal() as db:
-        fi = db.get(FoodItem, item["id"])
+        fi = db.get(FoodItem, UUID(item["id"]))
         assert fi.available_portions == 3  # deducted once (5 - 2 = 3), not twice!
 
     # 2. Duplicate webhook for wallet top-up (and top-up NOT credited before verification!)
@@ -461,8 +463,8 @@ def test_failed_multi_item_order_rolls_back_all_items(client: TestClient):
 
     # Item A MUST remain at 5 (NOT decremented!), Item B at 0, Wallet untouched at 200.00
     with TestingSessionLocal() as db:
-        assert db.get(FoodItem, item_a["id"]).available_portions == 5
-        assert db.get(FoodItem, item_b["id"]).available_portions == 0
+        assert db.get(FoodItem, UUID(item_a["id"])).available_portions == 5
+        assert db.get(FoodItem, UUID(item_b["id"])).available_portions == 0
     assert Decimal(client.get("/api/v1/wallet", headers=s1["headers"]).json()["balance"]) == Decimal("200.00")
 
 

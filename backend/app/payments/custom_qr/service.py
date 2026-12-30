@@ -616,10 +616,6 @@ def regenerate_qr_for_order(
         is_retry=True,
     )
     db.commit()
-    for pr_id in db.info.pop("_pending_guest_refund_ids", []):
-        from app.services.refund_service import dispatch_guest_pending_refund
-
-        dispatch_guest_pending_refund(db, pr_id)
     return serialize_custom_qr_payment(db, payment, order=order)
 
 
@@ -800,10 +796,6 @@ def cancel_open_payment(
         ip_address=ip_address,
     )
     db.commit()
-    for pr_id in db.info.pop("_pending_guest_refund_ids", []):
-        from app.services.refund_service import dispatch_guest_pending_refund
-
-        dispatch_guest_pending_refund(db, pr_id)
     return serialize_custom_qr_payment(db, payment, order=order)
 
 

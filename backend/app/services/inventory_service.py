@@ -51,6 +51,11 @@ def _flush_inventory_ws_events(session: Session) -> None:
         emit_order_event_sync(canteen_id, "inventory", event_type, payload)
 
 
+@sa_event.listens_for(Session, "after_rollback")
+def _clear_inventory_ws_events_on_rollback(session: Session) -> None:
+    session.info.pop("_pending_inv_ws", None)
+
+
 def _queue_inv_ws_event(db: Session, canteen_id: UUID, event_type: str, payload: dict) -> None:
     queue = db.info.setdefault("_pending_inv_ws", [])
     queue.append((str(canteen_id), event_type, payload))

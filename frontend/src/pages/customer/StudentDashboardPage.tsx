@@ -6,7 +6,6 @@ import {
   Award,
   Clock,
   CreditCard,
-  HelpCircle,
   Package,
   Receipt,
   ShoppingBag,

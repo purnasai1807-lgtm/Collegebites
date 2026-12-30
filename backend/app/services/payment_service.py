@@ -1269,6 +1269,14 @@ def retry_online_payment(
         return serialize_order(db, order)
     if order.status in ("CANCELLED", "REJECTED"):
         raise HTTPException(status_code=409, detail="Cancelled or rejected orders cannot be retried")
+    if (
+        order.status == "PAYMENT_FAILED"
+        and (getattr(order, "failure_reason", None) or "") == "Sorry, this item just sold out."
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Sorry, this item just sold out. Please place a new order.",
+        )
 
     canteen = db.get(Canteen, order.canteen_id)
     if not canteen or not canteen.allow_online_payment:
