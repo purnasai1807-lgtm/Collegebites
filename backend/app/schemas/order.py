@@ -56,6 +56,7 @@ class CartItemOut(BaseModel):
     addon_total_per_unit: Decimal
     line_subtotal: Decimal
     special_instructions: Optional[str]
+    available_portions: Optional[int] = None
     customizations: list[CartCustomizationOut] = []
 
 
@@ -96,7 +97,7 @@ class CheckoutRequest(BaseModel):
     pickup_slot_id: Optional[UUID] = None
     order_type: str = Field(default="pickup", pattern="^(pickup|dine_in|walk_in|kiosk|qr_table)$")
     order_channel: str = Field(default="web", pattern="^(web|mobile|qr|pos|kiosk)$")
-    payment_method: str = Field(default="razorpay", pattern="^(razorpay|cash|pay_at_pickup|card_pos|upi_pos)$")
+    payment_method: str = Field(default="razorpay", pattern="^(razorpay|wallet|cash|pay_at_pickup|card_pos|upi_pos)$")
     coupon_code: Optional[str] = None
     idempotency_key: Optional[str] = Field(default=None, max_length=120)
     guest_name: Optional[str] = Field(default=None, max_length=160)
@@ -211,6 +212,9 @@ class OrderOut(ORMModel):
     razorpay_order_id: Optional[str] = None
     razorpay_key_id: Optional[str] = None
     cancellation_policy_text: Optional[str] = None
+    failure_reason: Optional[str] = None
+    refund_status: Optional[str] = None
+    refund_message: Optional[str] = None
     created_at: datetime
     confirmed_at: Optional[datetime]
     accepted_at: Optional[datetime]

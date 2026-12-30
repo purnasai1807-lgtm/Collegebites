@@ -333,7 +333,7 @@ export const CommandCenterPage: React.FC = () => {
                   <div className="text-lg font-extrabold text-slate-900 mt-1">
                     {unified.seating.available_seats != null ? `${unified.seating.available_seats} free` : "Unmeasured"}
                   </div>
-                  <div className="text-[11px] text-slate-500">App refunds: 0 (No-refund policy)</div>
+                  <div className="text-[11px] text-slate-500">Auto refunds: oversell/rejection only</div>
                 </Card>
               </div>
 

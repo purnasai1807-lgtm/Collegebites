@@ -19,6 +19,9 @@ const PrivatePortalLoginPage = lazy(() =>
 const StudentDashboardPage = lazy(() =>
   import("./pages/customer/StudentDashboardPage").then((m) => ({ default: m.StudentDashboardPage }))
 );
+const WalletPage = lazy(() =>
+  import("./pages/customer/WalletPage").then((m) => ({ default: m.WalletPage }))
+);
 const ScanQRPage = lazy(() => import("./pages/customer/ScanQRPage").then((m) => ({ default: m.ScanQRPage })));
 const CheckoutPage = lazy(() => import("./pages/customer/CheckoutPage").then((m) => ({ default: m.CheckoutPage })));
 const OrderTrackingPage = lazy(() =>
@@ -251,6 +254,14 @@ export function App() {
                     element={
                       <RequireStudent>
                         <StudentDashboardPage />
+                      </RequireStudent>
+                    }
+                  />
+                  <Route
+                    path="/wallet"
+                    element={
+                      <RequireStudent>
+                        <WalletPage />
                       </RequireStudent>
                     }
                   />

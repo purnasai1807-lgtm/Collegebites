@@ -180,6 +180,7 @@ def test_enterprise_bi_all_seven_sections_filters_drilldowns_and_cache_invalidat
     fin = bi["financial_analytics"]
     assert Decimal(fin["refunds_amount"]) == Decimal("0.00")
     assert fin["no_refund_policy_enforced"] is True
+    assert fin["exception_refund_policy"] == "oversell_and_kitchen_rejection"
     assert Decimal(fin["collected_payments"]) == expected_paid_rev
     assert len(bi["sales"]["weekly_series"]) >= 1
     assert len(bi["sales"]["monthly_series"]) >= 1

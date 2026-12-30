@@ -448,11 +448,19 @@ def checkout_with_custom_qr(
         max_prep = max(max_prep, food.prep_time_minutes)
         prepared.append((food, variant, qty, unit_price, addon_per_unit, line_sub, spec.get("special_instructions"), cust_dicts))
 
-    if needed_ingredients:
-        from app.services.inventory_service import reserve_inventory_for_order
+    requested_qty_by_food: dict[UUID, int] = {}
+    for s in line_specs:
+        fid_s = UUID(str(s["food_item_id"]))
+        requested_qty_by_food[fid_s] = requested_qty_by_food.get(fid_s, 0) + int(s.get("quantity", 1))
+    for fid_s, req_tot in requested_qty_by_food.items():
+        f_chk = food_map.get(fid_s)
+        if f_chk and f_chk.available_portions is not None:
+            if f_chk.available_portions <= 0:
+                raise HTTPException(status_code=400, detail=f"{f_chk.name} is sold out.")
+            if req_tot > f_chk.available_portions:
+                raise HTTPException(status_code=400, detail=f"Only {f_chk.available_portions} left of {f_chk.name}.")
 
-        reserve_inventory_for_order(db, canteen.id, needed_ingredients)
-
+    # No stock reservation at checkout: stock is deducted atomically only upon payment confirmation.
     total_amount = _q2(subtotal)
     now = datetime.now(timezone.utc)
     is_guest = user_id is None
@@ -608,6 +616,10 @@ def regenerate_qr_for_order(
         is_retry=True,
     )
     db.commit()
+    for pr_id in db.info.pop("_pending_guest_refund_ids", []):
+        from app.services.refund_service import dispatch_guest_pending_refund
+
+        dispatch_guest_pending_refund(db, pr_id)
     return serialize_custom_qr_payment(db, payment, order=order)
 
 
@@ -725,6 +737,10 @@ def verify_and_sync_payment_status(
         payment.status = assert_valid_transition(payment.status, "PROCESSING")
 
     db.commit()
+    for pr_id in db.info.pop("_pending_guest_refund_ids", []):
+        from app.services.refund_service import dispatch_guest_pending_refund
+
+        dispatch_guest_pending_refund(db, pr_id)
     return serialize_custom_qr_payment(db, payment, order=order)
 
 
@@ -784,6 +800,10 @@ def cancel_open_payment(
         ip_address=ip_address,
     )
     db.commit()
+    for pr_id in db.info.pop("_pending_guest_refund_ids", []):
+        from app.services.refund_service import dispatch_guest_pending_refund
+
+        dispatch_guest_pending_refund(db, pr_id)
     return serialize_custom_qr_payment(db, payment, order=order)
 
 

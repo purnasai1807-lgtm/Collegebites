@@ -340,6 +340,11 @@ const NavbarContent: React.FC = () => {
           <Link to="/orders" aria-current={isActive("/orders") ? "page" : undefined} className={navLinkCls(isActive("/orders"))}>
             {user ? "My Orders & Receipts" : "My Receipts"}
           </Link>
+          {user && (
+            <Link to="/wallet" aria-current={isActive("/wallet") ? "page" : undefined} className={navLinkCls(isActive("/wallet"))}>
+              Wallet
+            </Link>
+          )}
           <Link to="/board" aria-current={isActive("/board") ? "page" : undefined} className={navLinkCls(isActive("/board"))}>
             Live Board
           </Link>

@@ -73,8 +73,16 @@ export const CheckoutPage: React.FC = () => {
   const slots = Array.isArray(rawSlots) ? rawSlots : [];
 
   const [slotId, setSlotId] = useState("");
-  const [selectedMethod, setSelectedMethod] = useState<"razorpay" | "custom_qr">("razorpay");
+  const [selectedMethod, setSelectedMethod] = useState<"razorpay" | "wallet" | "custom_qr">("razorpay");
   const paymentMethod = selectedMethod;
+  const { data: wallet } = useQuery<{ balance: string; currency: string; spend_only: boolean }>({
+    queryKey: ["wallet", user?.id],
+    enabled: Boolean(user?.id),
+    queryFn: async () => (await api.get("/wallet")).data,
+  });
+  const walletBalanceNum = Number(wallet?.balance ?? 0);
+  const cartTotalNum = Number(cart?.total_amount ?? 0);
+  const walletInsufficient = Boolean(user) && walletBalanceNum < cartTotalNum;
   const { data: customQrConfig } = useQuery<CustomQRConfigStatus>({
     queryKey: ["custom-qr-config"],
     staleTime: 60_000,
@@ -103,6 +111,16 @@ export const CheckoutPage: React.FC = () => {
 
   const updateItemQty = async (cartItemId: string, newQty: number) => {
     try {
+      const targetItem = cart?.items.find((x) => x.id === cartItemId);
+      if (targetItem && newQty > targetItem.quantity && targetItem.available_portions != null) {
+        const totalForFood = (cart?.items || [])
+          .filter((x) => x.food_item_id === targetItem.food_item_id)
+          .reduce((s, x) => s + (x.id === cartItemId ? newQty : x.quantity), 0);
+        if (totalForFood > targetItem.available_portions) {
+          pushToast(`Only ${targetItem.available_portions} left of ${targetItem.item_name}.`, "error");
+          return;
+        }
+      }
       await api.patch(`/carts/items/${cartItemId}`, { quantity: newQty });
       refetchCart();
     } catch (err) {
@@ -207,6 +225,20 @@ export const CheckoutPage: React.FC = () => {
         saveGuestOrderToken(ord.order_number, ord.guest_access_token);
       }
       qc.invalidateQueries({ queryKey: ["cart", activeCanteen.id] });
+
+      if (selectedMethod === "wallet") {
+        const paidRes = await api.post<Order>(`/payments/wallet/pay/${ord.id}`);
+        qc.invalidateQueries({ queryKey: ["wallet"] });
+        qc.invalidateQueries({ queryKey: ["wallet-transactions"] });
+        const paidOrd = paidRes.data;
+        if (paidOrd.status === "PAYMENT_FAILED") {
+          pushToast(paidOrd.failure_reason || "Sorry, this item just sold out.", "error");
+        } else {
+          pushToast(`Wallet payment confirmed! Token: ${paidOrd.pickup_token_code}`, "success");
+        }
+        navigate(`/orders/${paidOrd.order_number}`);
+        return;
+      }
 
       const ordWithToken =
         ord.guest_access_token ? ord : { ...ord };
@@ -536,6 +568,30 @@ export const CheckoutPage: React.FC = () => {
                 </div>
               )}
 
+              {user && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedMethod("wallet")}
+                  className={`mt-2 w-full rounded-xl border p-3.5 text-left text-xs font-bold transition ${
+                    selectedMethod === "wallet"
+                      ? "border-[#76010d] bg-[#fdf8f0] text-[#380106] ring-1 ring-[#76010d]"
+                      : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span>CollegeBites Wallet (Spend-Only)</span>
+                    <Badge tone={walletInsufficient ? "red" : "green"}>
+                      Balance: ₹{wallet?.balance ?? "0.00"}
+                    </Badge>
+                  </div>
+                  <div className="mt-1 font-normal text-slate-600">
+                    {walletInsufficient
+                      ? "Insufficient wallet balance for this order. Top up from your Wallet page or pay with Razorpay."
+                      : "Instant atomic payment — balance is debited and stock is deducted in a single transaction."}
+                  </div>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setSelectedMethod("custom_qr")}
@@ -593,7 +649,7 @@ export const CheckoutPage: React.FC = () => {
                   onChange={(e) => setAcceptedPolicy(e.target.checked)}
                   className="mt-0.5 rounded border-amber-400"
                 />
-                <span>I acknowledge the college payment policy (no in-app refunds).</span>
+                <span>I acknowledge the college payment policy (no cancellation refunds; automatic refund on oversell or canteen/kitchen rejection).</span>
               </label>
             </div>
 
@@ -607,13 +663,17 @@ export const CheckoutPage: React.FC = () => {
               variant="primary"
               size="lg"
               className="w-full"
-              disabled={busy || cart.validation_errors.length > 0}
+              disabled={busy || cart.validation_errors.length > 0 || (selectedMethod === "wallet" && walletInsufficient)}
               onClick={placeOrder}
             >
               {!isOnline
                 ? "Save Order Intent for Reconnection"
                 : busy
                 ? "Processing..."
+                : selectedMethod === "wallet"
+                ? walletInsufficient
+                  ? "Insufficient Wallet Balance"
+                  : `Pay ₹${cart.total_amount} with Wallet`
                 : selectedMethod === "custom_qr"
                 ? customQrConfig?.can_generate_qr
                   ? `Pay ₹${cart.total_amount} via Dynamic UPI QR`

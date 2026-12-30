@@ -165,6 +165,17 @@ def _schema_needs_sync(insp) -> bool:
             return True
     if not insp.has_table("automation_events"):
         return True
+    for wallet_tbl in ("wallets", "wallet_transactions", "wallet_topups", "pending_refunds"):
+        if not insp.has_table(wallet_tbl):
+            return True
+    if insp.has_table("food_items"):
+        fi_cols = {c["name"] for c in insp.get_columns("food_items")}
+        if "available_portions" not in fi_cols:
+            return True
+    if insp.has_table("orders"):
+        o_cols = {c["name"] for c in insp.get_columns("orders")}
+        if "failure_reason" not in o_cols or "portion_deducted" not in o_cols:
+            return True
     return False
 
 
@@ -243,6 +254,7 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
     from app.models.order import DailySequenceCounter
     from app.models.payment import DailyTokenCounter, PrintAttempt, PrinterDevice
     from app.models.system import LocalTransactionJournal
+    from app.models.wallet import PendingRefund, Wallet, WalletTopup, WalletTransaction
 
     dialect = target_engine.dialect.name
     uuid_type = "UUID" if dialect == "postgresql" else "CHAR(32)"
@@ -263,6 +275,10 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
     CustomQRSettlement.__table__.create(bind=target_engine, checkfirst=True)
     CustomQRReconciliation.__table__.create(bind=target_engine, checkfirst=True)
     CustomQRPaymentAuditLog.__table__.create(bind=target_engine, checkfirst=True)
+    Wallet.__table__.create(bind=target_engine, checkfirst=True)
+    WalletTransaction.__table__.create(bind=target_engine, checkfirst=True)
+    WalletTopup.__table__.create(bind=target_engine, checkfirst=True)
+    PendingRefund.__table__.create(bind=target_engine, checkfirst=True)
 
     with target_engine.begin() as conn:
         if dialect == "postgresql":
@@ -627,6 +643,43 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
                         conn.execute(text(f"ALTER TABLE users ADD COLUMN IF NOT EXISTS {col_name} {col_def}"))
                     else:
                         conn.execute(text(f"ALTER TABLE users ADD COLUMN {col_name} {col_def}"))
+
+        # 8. Sync portion stock and wallet/refund columns (migration a7b8c9d0e1f2)
+        if insp.has_table("food_items"):
+            fi_cols = {c["name"] for c in insp.get_columns("food_items")}
+            if "available_portions" not in fi_cols:
+                if dialect == "postgresql":
+                    conn.execute(text("ALTER TABLE food_items ADD COLUMN IF NOT EXISTS available_portions INTEGER"))
+                    conn.execute(
+                        text(
+                            """
+                            DO $$
+                            BEGIN
+                                IF NOT EXISTS (
+                                    SELECT 1 FROM pg_constraint WHERE conname = 'ck_food_items_available_portions_non_negative'
+                                ) THEN
+                                    ALTER TABLE food_items
+                                    ADD CONSTRAINT ck_food_items_available_portions_non_negative
+                                    CHECK (available_portions IS NULL OR available_portions >= 0);
+                                END IF;
+                            END $$;
+                            """
+                        )
+                    )
+                else:
+                    conn.execute(text("ALTER TABLE food_items ADD COLUMN available_portions INTEGER"))
+        if insp.has_table("orders"):
+            o_cols = {c["name"] for c in insp.get_columns("orders")}
+            bool_false = "FALSE" if dialect == "postgresql" else "0"
+            for col_name, col_def in (
+                ("failure_reason", "VARCHAR(255)"),
+                ("portion_deducted", f"BOOLEAN NOT NULL DEFAULT {bool_false}"),
+            ):
+                if col_name not in o_cols:
+                    if dialect == "postgresql":
+                        conn.execute(text(f"ALTER TABLE orders ADD COLUMN IF NOT EXISTS {col_name} {col_def}"))
+                    else:
+                        conn.execute(text(f"ALTER TABLE orders ADD COLUMN {col_name} {col_def}"))
 
 
 def ensure_default_college_owner_if_missing(target_engine: Engine) -> bool:

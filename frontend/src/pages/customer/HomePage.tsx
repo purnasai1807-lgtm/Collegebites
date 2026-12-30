@@ -294,6 +294,10 @@ export const HomePage: React.FC = () => {
 
   const cartTotal = Number(cart?.total_amount || 0);
   const cartCount = cart?.items?.reduce((s, i) => s + i.quantity, 0) || 0;
+  const cartQtyByFoodId = new Map<string, number>();
+  for (const ci of cart?.items || []) {
+    cartQtyByFoodId.set(ci.food_item_id, (cartQtyByFoodId.get(ci.food_item_id) || 0) + ci.quantity);
+  }
 
   const { data: myOrders = [] } = useQuery<any[]>({
     queryKey: ["my-orders", user?.id],
@@ -532,7 +536,17 @@ export const HomePage: React.FC = () => {
         <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {items.map((item) => {
             const outOfSchedule = item.is_schedule_active_now === false;
-            const unavailable = !item.is_available || item.insufficient_ingredients || outOfSchedule || !activeCanteen?.is_open_now;
+            const portions = item.available_portions;
+            const portionSoldOut = portions !== null && portions !== undefined && portions <= 0;
+            const lowPortions = portions !== null && portions !== undefined && portions > 0 && portions <= 5;
+            const alreadyInCart = cartQtyByFoodId.get(item.id) || 0;
+            const maxReached = portions !== null && portions !== undefined && alreadyInCart >= portions;
+            const unavailable =
+              !item.is_available ||
+              item.insufficient_ingredients ||
+              portionSoldOut ||
+              outOfSchedule ||
+              !activeCanteen?.is_open_now;
             const isFav = profile?.favourite_item_ids?.includes(item.id);
             return (
               <div key={item.id} className="transition-opacity duration-200">
@@ -548,6 +562,8 @@ export const HomePage: React.FC = () => {
                     <div className="absolute left-3 top-3 flex flex-wrap gap-1.5">
                       <Badge tone={item.is_veg ? "green" : "red"}>{item.is_veg ? "VEG" : "NON-VEG"}</Badge>
                       {item.is_todays_special && <Badge tone="amber">Special</Badge>}
+                      {portionSoldOut && <Badge tone="red">Sold out</Badge>}
+                      {lowPortions && <Badge tone="amber">Only {portions} left</Badge>}
                     </div>
                     <button
                       type="button"
@@ -596,14 +612,18 @@ export const HomePage: React.FC = () => {
                       </span>
                       <Button
                         size="sm"
-                        variant={unavailable ? "outline" : "primary"}
-                        disabled={unavailable}
+                        variant={unavailable || maxReached ? "outline" : "primary"}
+                        disabled={unavailable || maxReached}
                         onClick={() => openItemModal(item)}
                       >
-                        {item.insufficient_ingredients
+                        {portionSoldOut
+                          ? "Sold out"
+                          : item.insufficient_ingredients
                           ? "Low Ingredients"
                           : !item.is_available
-                          ? "Sold Out"
+                          ? "Sold out"
+                          : maxReached
+                          ? `Max in cart (${portions})`
                           : outOfSchedule
                           ? "Outside Schedule"
                           : !activeCanteen?.is_open_now
@@ -847,12 +867,37 @@ export const HomePage: React.FC = () => {
                     -
                   </button>
                   <span className="font-bold">{qty}</span>
-                  <button type="button" onClick={() => setQty(qty + 1)} className="font-bold text-lg">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const avail = activeItem.available_portions;
+                      const inCart = cartQtyByFoodId.get(activeItem.id) || 0;
+                      if (avail !== null && avail !== undefined && inCart + qty + 1 > avail) {
+                        pushToast(`Only ${avail} left (${inCart} already in cart).`, "error");
+                        return;
+                      }
+                      setQty(qty + 1);
+                    }}
+                    className="font-bold text-lg"
+                  >
                     +
                   </button>
                 </div>
               </div>
             </div>
+
+            {activeItem.available_portions !== null && activeItem.available_portions !== undefined && (
+              <div className="text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5">
+                {activeItem.available_portions <= 0
+                  ? "Sold out"
+                  : activeItem.available_portions <= 5
+                  ? `Only ${activeItem.available_portions} left`
+                  : `${activeItem.available_portions} portions available`}
+                {(cartQtyByFoodId.get(activeItem.id) || 0) > 0 && (
+                  <span> • {cartQtyByFoodId.get(activeItem.id)} already in cart</span>
+                )}
+              </div>
+            )}
 
             <Button
               variant="primary"
@@ -863,16 +908,28 @@ export const HomePage: React.FC = () => {
                 !activeCanteen?.is_open_now ||
                 !activeItem.is_available ||
                 activeItem.insufficient_ingredients ||
-                activeItem.is_schedule_active_now === false
+                activeItem.is_schedule_active_now === false ||
+                (activeItem.available_portions !== null &&
+                  activeItem.available_portions !== undefined &&
+                  (activeItem.available_portions <= 0 ||
+                    (cartQtyByFoodId.get(activeItem.id) || 0) + qty > activeItem.available_portions))
               }
               onClick={() => addToCartMut.mutate()}
             >
               {!activeCanteen?.is_open_now
                 ? "Canteen Currently Closed"
+                : activeItem.available_portions !== null &&
+                  activeItem.available_portions !== undefined &&
+                  activeItem.available_portions <= 0
+                ? "Sold out"
                 : !activeItem.is_available || activeItem.insufficient_ingredients
                 ? "Item Currently Unavailable"
                 : activeItem.is_schedule_active_now === false
                 ? "Outside Serving Hours"
+                : activeItem.available_portions !== null &&
+                  activeItem.available_portions !== undefined &&
+                  (cartQtyByFoodId.get(activeItem.id) || 0) + qty > activeItem.available_portions
+                ? `Only ${activeItem.available_portions} left`
                 : `Add to Cart • ₹${computeModalPrice().toFixed(2)}`}
             </Button>
 

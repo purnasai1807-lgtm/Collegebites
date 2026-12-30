@@ -320,7 +320,7 @@ export const SystemTab: React.FC<{
 
       <Card className="p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="font-bold text-slate-900">Recent Payments & Reconciliation (No Refunds)</h2>
+          <h2 className="font-bold text-slate-900">Recent Payments & Reconciliation (No Cancellation Refunds)</h2>
           <div className="flex flex-wrap gap-1.5 text-xs">
             <Badge tone="green">Razorpay Active (UPI / Cards / Netbanking)</Badge>
           </div>
@@ -356,6 +356,73 @@ export const SystemTab: React.FC<{
           ))}
         </div>
       </Card>
+
+      <FlaggedRefundsCard />
     </div>
+  );
+};
+
+const FlaggedRefundsCard: React.FC = () => {
+  const { pushToast } = useToast();
+  const { data: refunds = [], refetch } = useQuery<any[]>({
+    queryKey: ["admin-pending-refunds"],
+    queryFn: async () => (await api.get("/admin/pending-refunds?limit=100")).data,
+  });
+  const flaggedCount = refunds.filter((r) => r.status === "FLAGGED_FOR_STAFF").length;
+  return (
+    <Card className="p-5 space-y-3 border-amber-200 bg-amber-50/30">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="font-bold text-slate-900">Exception Refunds &amp; Flagged Guest Refunds</h2>
+          <p className="text-[11px] text-slate-500">
+            Oversell &amp; canteen/kitchen rejections only. Logged-in users are auto-credited to wallet; flagged guest refunds need staff follow-up.
+          </p>
+        </div>
+        <Badge tone={flaggedCount > 0 ? "red" : "green"}>{flaggedCount} flagged for staff</Badge>
+      </div>
+      {refunds.length === 0 ? (
+        <div className="text-xs text-slate-500 py-2">No exception refunds recorded yet.</div>
+      ) : (
+        <div className="space-y-2 text-xs">
+          {refunds.map((rf) => (
+            <div key={rf.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-3">
+              <div>
+                <div className="font-bold text-slate-900">
+                  {rf.order_number || rf.order_id} • ₹{rf.amount} • {rf.refund_reason_code}
+                </div>
+                <div className="text-slate-600">
+                  Method: {rf.refund_method} • {rf.reason}
+                  {rf.error_detail ? ` • Error: ${rf.error_detail}` : ""}
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <Badge tone={rf.status === "COMPLETED" ? "green" : rf.status === "FLAGGED_FOR_STAFF" ? "red" : "amber"}>
+                  {rf.status}
+                </Badge>
+                {rf.status !== "COMPLETED" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={async () => {
+                      try {
+                        await api.post(`/admin/pending-refunds/${rf.id}/resolve`, {
+                          resolution_notes: "Resolved and refunded manually by staff",
+                        });
+                        pushToast("Refund marked completed", "success");
+                        refetch();
+                      } catch (err) {
+                        pushToast(getApiError(err), "error");
+                      }
+                    }}
+                  >
+                    Mark Resolved
+                  </Button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
   );
 };

@@ -253,5 +253,41 @@ class RazorpayGateway:
         ):
             return []
 
+    def refund_payment(
+        self,
+        razorpay_payment_id: str,
+        amount_paise: int,
+        *,
+        notes: Optional[dict[str, Any]] = None,
+        speed: str = "normal",
+    ) -> dict[str, Any]:
+        """
+        Issue a refund to the original payment method via Razorpay.
+        Raises RuntimeError when live API is not configured or the gateway rejects the refund.
+        """
+        if not razorpay_payment_id or not razorpay_payment_id.strip():
+            raise RuntimeError("Missing Razorpay payment ID for refund.")
+        if int(amount_paise) <= 0:
+            raise RuntimeError("Refund amount must be positive.")
+        if not self.use_live_api:
+            raise RuntimeError(
+                "Razorpay live API credentials are not configured; cannot execute automated guest refund."
+            )
+        payload: dict[str, Any] = {
+            "amount": int(amount_paise),
+            "speed": speed if speed in ("normal", "optimum") else "normal",
+        }
+        if notes:
+            payload["notes"] = {str(k): str(v)[:250] for k, v in notes.items()}
+        try:
+            return self._client().payment.refund(razorpay_payment_id.strip(), payload)
+        except (
+            razorpay.errors.BadRequestError,
+            razorpay.errors.GatewayError,
+            razorpay.errors.ServerError,
+            requests.exceptions.RequestException,
+        ) as exc:
+            raise RuntimeError(f"Razorpay refund failed: {exc}") from exc
+
 
 razorpay_gateway = RazorpayGateway()

@@ -106,7 +106,8 @@ def run_auto_reconciliation(
     """
     Compare Orders, Payments, PaymentTransactions, Webhooks (and optional live gateway API fetches)
     to classify matched payments, pending stale payments, failed transactions, and discrepancies.
-    Strictly adheres to NO REFUNDS policy (never modifies historical paid totals or triggers refunds).
+    Strictly adheres to NO-REFUNDS policy for customer cancellations while tracking automated
+    exception refunds (oversell and canteen/kitchen rejection).
     """
     now = datetime.now(timezone.utc)
     run = ReconciliationRun(
@@ -304,7 +305,7 @@ def run_auto_reconciliation(
                 alert_type="reconciliation_discrepancy",
                 severity="high",
                 title=f"Reconciliation amount mismatch on {order.order_number}",
-                description=f"Order expected ₹{order.total_amount} but gateway/capture recorded ₹{settled_amount}. Review manually (no-refund ledger policy).",
+                description=f"Order expected ₹{order.total_amount} but gateway/capture recorded ₹{settled_amount}. Review manually.",
                 canteen_id=order.canteen_id,
                 order_id=order.id,
                 metadata={"payment_id": str(payment.id), "settled": str(settled_amount), "expected": str(order.total_amount)},
@@ -338,7 +339,7 @@ def run_auto_reconciliation(
                 gateway_fee=fee,
                 tax_on_fee=tax,
                 gateway_settlement_id=settlement_id,
-                notes=f"Confirmed capture on {order.status} order (retained per no-refund policy)",
+                notes=f"Confirmed capture on {order.status} order (review against exception refund ledger)",
                 actor_user_id=actor_user_id,
                 existing_rec=existing_rec,
                 existing_loaded=True,
@@ -740,7 +741,7 @@ def export_reconciliation_xlsx(db: Session, **filters: Any) -> bytes:
     wb = Workbook()
     ws_sum = wb.active
     ws_sum.title = "Summary"
-    ws_sum.append(["CollegeBites Financial Reconciliation Report (No-Refund Policy)"])
+    ws_sum.append(["CollegeBites Financial Reconciliation Report (No Cancellation Refunds • Auto Oversell/Rejection Refunds)"])
     ws_sum["A1"].font = Font(bold=True, size=13)
     ws_sum.append(["Generated At (UTC)", datetime.now(timezone.utc).isoformat()])
     ws_sum.append(["Total Attempts", dash["total_attempts"]])

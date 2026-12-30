@@ -820,7 +820,7 @@ export const OrdersUsersTab: React.FC<OrdersUsersTabProps> = ({
       <ConfirmModal
         open={Boolean(cancelOrderTarget)}
         title={`Cancel Order ${cancelOrderTarget?.order_number || ""}?`}
-        message="This cancels the order cleanly while retaining immutable payment records (no in-app refunds are processed)."
+        message="This cancels the order cleanly while retaining payment records (customer cancellations are non-refundable; use kitchen rejection for auto-refunds)."
         confirmLabel="Cancel Order"
         busy={cancelling}
         onCancel={() => setCancelOrderTarget(null)}

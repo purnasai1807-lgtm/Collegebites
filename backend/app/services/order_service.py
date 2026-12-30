@@ -147,11 +147,6 @@ def release_expired_slot_reservations(db: Session) -> int:
             pay.status = "FAILED"
             pay.failure_reason = "Checkout window expired"
         rollback_unpaid_incentives(db, order)
-        try:
-            from app.services.inventory_service import release_inventory_reservation_for_order
-            release_inventory_reservation_for_order(db, order)
-        except ImportError:
-            pass
         released += 1
 
     # Also expire stale non-slot PAYMENT_PENDING Razorpay orders past configured timeout
@@ -185,11 +180,6 @@ def release_expired_slot_reservations(db: Session) -> int:
             pay.status = "FAILED"
             pay.failure_reason = f"Payment timed out after {timeout_minutes} minutes"
         rollback_unpaid_incentives(db, order)
-        try:
-            from app.services.inventory_service import release_inventory_reservation_for_order
-            release_inventory_reservation_for_order(db, order)
-        except ImportError:
-            pass
         released += 1
 
     if released:
@@ -210,6 +200,7 @@ def _serialize_order_with_maps(
     queue_metrics: Optional[dict] = None,
     sla_snapshot: Optional[dict] = None,
     include_kitchen_qr: bool = False,
+    refund_row=None,
 ) -> OrderOut:
     items_out = [OrderItemOut.model_validate(item) for item in order.items]
     sla = sla_snapshot or {}
@@ -300,6 +291,23 @@ def _serialize_order_with_maps(
         razorpay_order_id=pay_row.provider_order_id if (pay_row and pay_row.provider == "razorpay") else None,
         razorpay_key_id=razorpay_gateway.public_key_id if order.payment_method == "razorpay" else None,
         cancellation_policy_text=policy_text,
+        failure_reason=getattr(order, "failure_reason", None),
+        refund_status=refund_row.status if refund_row is not None else None,
+        refund_message=(
+            (
+                "Full amount credited to your wallet."
+                if refund_row.refund_method == "wallet" and refund_row.status == "COMPLETED"
+                else (
+                    "Full amount refunded to your original payment method."
+                    if refund_row.status == "COMPLETED"
+                    else "Refund flagged for staff follow-up."
+                    if refund_row.status == "FLAGGED_FOR_STAFF"
+                    else "Refund pending processing."
+                )
+            )
+            if refund_row is not None
+            else None
+        ),
         created_at=order.created_at,
         confirmed_at=order.confirmed_at,
         accepted_at=order.accepted_at,
@@ -357,6 +365,14 @@ def serialize_orders_batch(
     for p in db.scalars(select(Payment).where(Payment.order_id.in_(oids)).order_by(Payment.created_at.desc())).all():
         if p.order_id not in pays:
             pays[p.order_id] = p
+    from app.models.wallet import PendingRefund
+
+    refunds_map: dict[UUID, PendingRefund] = {}
+    for rf in db.scalars(
+        select(PendingRefund).where(PendingRefund.order_id.in_(oids)).order_by(PendingRefund.created_at.desc())
+    ).all():
+        if rf.order_id not in refunds_map:
+            refunds_map[rf.order_id] = rf
     college_cfg = get_college_config_snapshot(db)
     policy_text = college_cfg.get("cancellation_policy_text") or ""
 
@@ -379,6 +395,7 @@ def serialize_orders_batch(
             queue_metrics=q_metrics_map.get(o.id),
             sla_snapshot=compute_order_sla_snapshot(o, now=now_utc),
             include_kitchen_qr=include_kitchen_qr,
+            refund_row=refunds_map.get(o.id),
         )
         for o in orders
     ]
@@ -407,6 +424,11 @@ def serialize_order(
     token_row = db.scalar(select(PickupToken).where(PickupToken.order_id == order.id))
     qr_row = db.scalar(select(OrderQRCode).where(OrderQRCode.order_id == order.id))
     pay_row = db.scalar(select(Payment).where(Payment.order_id == order.id).order_by(Payment.created_at.desc()))
+    from app.models.wallet import PendingRefund
+
+    refund_row = db.scalar(
+        select(PendingRefund).where(PendingRefund.order_id == order.id).order_by(PendingRefund.created_at.desc())
+    )
     policy_text = get_college_config_snapshot(db).get("cancellation_policy_text") or ""
 
     q_metrics = compute_order_queue_metrics_map(
@@ -424,6 +446,7 @@ def serialize_order(
         queue_metrics=q_metrics,
         sla_snapshot=compute_order_sla_snapshot(order, now=now_utc),
         include_kitchen_qr=include_kitchen_qr,
+        refund_row=refund_row,
     )
 
 
@@ -506,14 +529,16 @@ def checkout_order(
     if canteen.auto_throttle_enabled and active_count >= canteen.max_concurrent_orders:
         raise HTTPException(status_code=429, detail="Canteen queue is at full capacity. Please retry shortly.")
 
-    # Strict NO-CASH, RAZORPAY-ONLY online payment policy (plus authorized cashier POS terminals)
+    # Strict NO-CASH policy: Razorpay, Wallet (logged-in only), or authorized counter digital POS
     if payload.payment_method in ("cash", "pay_at_pickup"):
         raise HTTPException(
             status_code=400,
-            detail="Cash and Pay-at-Pickup are disabled. Only Razorpay online payments (or authorized counter POS) are accepted.",
+            detail="Cash and Pay-at-Pickup are disabled. Only Razorpay, Wallet, or authorized counter POS (UPI/Card) are accepted.",
         )
-    if payload.payment_method not in ("razorpay", "upi_pos", "card_pos"):
-        raise HTTPException(status_code=400, detail="Only Razorpay is supported for online checkout.")
+    if payload.payment_method not in ("razorpay", "wallet", "upi_pos", "card_pos"):
+        raise HTTPException(status_code=400, detail="Unsupported payment method.")
+    if payload.payment_method == "wallet" and user_id is None:
+        raise HTTPException(status_code=401, detail="Sign in required to pay with your CollegeBites wallet.")
     if payload.payment_method == "razorpay" and not (college.razorpay_enabled and canteen.allow_online_payment):
         raise HTTPException(status_code=400, detail="Razorpay online payment is disabled for this canteen")
     if payload.payment_method in ("upi_pos", "card_pos") and not cashier_user_id:
@@ -596,9 +621,9 @@ def checkout_order(
 
     from app.services.queue_service import select_optimal_counter
 
-    # Rule 3.3: Do NOT assign a pickup counter before verified payment confirmation for online Razorpay orders
+    # Rule 3.3: Do NOT assign a pickup counter before verified payment confirmation for online orders
     # (Explicit location QR scans and immediate paid POS counter orders still resolve counter immediately.)
-    if payload.payment_method == "razorpay" and location_qr_id is None and counter_id is None:
+    if payload.payment_method in ("razorpay", "wallet") and location_qr_id is None and counter_id is None:
         counter_id = None
     else:
         counter_id, _routing_mode = select_optimal_counter(
@@ -691,7 +716,20 @@ def checkout_order(
             target_dt=sched_target_dt,
             food_items_map=spec_food_map,
         )
-        needed_ingredients: dict[UUID, Decimal] = {}
+        requested_qty_by_food: dict[UUID, int] = {}
+        for s in line_specs:
+            requested_qty_by_food[s.food_item_id] = requested_qty_by_food.get(s.food_item_id, 0) + int(s.quantity or 0)
+
+        for fid_chk, req_total in requested_qty_by_food.items():
+            f_chk = spec_food_map.get(fid_chk)
+            if f_chk and f_chk.available_portions is not None:
+                if f_chk.available_portions <= 0:
+                    raise HTTPException(status_code=400, detail=f"{f_chk.name} is sold out")
+                if req_total > f_chk.available_portions:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Only {f_chk.available_portions} left of {f_chk.name}.",
+                    )
 
         for spec in line_specs:
             food = spec_food_map.get(spec.food_item_id)
@@ -704,12 +742,6 @@ def checkout_order(
                 raise HTTPException(status_code=400, detail=f"{food.name} is currently out of stock or unavailable")
             if not sched_map.get(food.id, True):
                 raise HTTPException(status_code=400, detail=f"{food.name} is outside its scheduled serving hours or validity period")
-
-            recipe = spec_recipes.get(food.id)
-            if recipe:
-                for req in spec_reqs_by_recipe.get(recipe.id, ()):
-                    per_unit = (req.quantity_required * Decimal(spec.quantity)) / Decimal(max(1, recipe.yield_portions))
-                    needed_ingredients[req.ingredient_id] = needed_ingredients.get(req.ingredient_id, Decimal("0.000")) + per_unit
 
             max_item_prep = max(max_item_prep, food.prep_time_minutes)
             variant: Optional[FoodVariant] = None
@@ -759,13 +791,7 @@ def checkout_order(
             subtotal += line_sub
             prepared_items.append((food, variant, spec.quantity, unit_price, addon_per_unit, line_sub, spec.special_instructions, cust_dicts))
 
-        if needed_ingredients:
-            try:
-                from app.services.inventory_service import reserve_inventory_for_order
-                reserve_inventory_for_order(db, canteen.id, needed_ingredients)
-            except ImportError:
-                pass
-
+        # No stock reservation at checkout: stock is deducted atomically only upon payment confirmation.
         # Active pricing policy: exact listed prices only.
         # Discount = 0, Additional checkout tax = 0, Extra item charges = 0, Final Payable = Subtotal.
         subtotal = _quantize(subtotal)
@@ -852,8 +878,13 @@ def checkout_order(
             slot_exp = (now + timedelta(minutes=15)) if payload.payment_method == "razorpay" else None
             db.add(SlotReservation(pickup_slot_id=pickup_slot.id, order_id=order.id, status="reserved", expires_at=slot_exp))
 
-        # Create payment request (Razorpay online or authorized counter POS)
-        provider = "razorpay" if payload.payment_method == "razorpay" else "counter_pos"
+        # Create payment request (Razorpay online, spend-only Wallet, or authorized counter POS)
+        if payload.payment_method == "razorpay":
+            provider = "razorpay"
+        elif payload.payment_method == "wallet":
+            provider = "wallet"
+        else:
+            provider = "counter_pos"
         provider_order_id = None
         gateway_meta: dict = {}
         if provider == "razorpay":
@@ -904,23 +935,6 @@ def checkout_order(
             ip_address=ip_address,
             details={"total_amount": str(total_amount), "payment_method": payload.payment_method, "is_guest": is_guest},
         )
-        if needed_ingredients:
-            from app.services.event_engine_service import emit_event
-
-            emit_event(
-                db,
-                event_type="inventory.reserved",
-                event_key=f"inventory.reserved:{order.id}",
-                aggregate_type="order",
-                aggregate_id=str(order.id),
-                canteen_id=order.canteen_id,
-                correlation_id=f"order:{order.id}",
-                payload={
-                    "order_id": str(order.id),
-                    "order_number": order.order_number,
-                    "ingredient_count": len(needed_ingredients),
-                },
-            )
         db.commit()
     except IntegrityError:
         db.rollback()
@@ -1045,14 +1059,9 @@ def cancel_or_reject_order(
             raise HTTPException(status_code=403, detail="Not authorized to cancel this order")
 
     was_unpaid_pending = order.status in ("CREATED", "PAYMENT_PENDING") and order.payment_status != "CONFIRMED"
+    was_paid_confirmed = order.payment_status == "CONFIRMED"
     target_status = "REJECTED" if cancellation_type == "rejected" else "CANCELLED"
     transition_order_status(db, order, target_status, actor_user_id=actor_user_id, reason=reason)
-    if was_unpaid_pending:
-        try:
-            from app.services.inventory_service import release_inventory_reservation_for_order
-            release_inventory_reservation_for_order(db, order)
-        except ImportError:
-            pass
 
     now = datetime.now(timezone.utc)
     # Revoke active token/QR if already generated so cancelled order cannot be collected
@@ -1076,14 +1085,44 @@ def cancel_or_reject_order(
             slot.reserved_count -= 1
             safe_redis(lambda r: r.decr(f"cb:slot:{slot.id}:reserved"))
 
-    # Payment is retained with ZERO automated refunds per policy
+    # Policy: Customer cancellations retain payment (no refund).
+    # Approved exception (b): Paid orders rejected by canteen/kitchen trigger automatic refund.
+    pending_guest_refund_id = None
+    payment_retained = True
+    refund_initiated = False
+    if cancellation_type == "rejected" and was_paid_confirmed:
+        from app.models.custom_qr import CustomQRPayment
+        from app.services.refund_service import issue_exception_refund_in_tx
+
+        pay_row = db.scalar(
+            select(Payment).where(Payment.order_id == order.id, Payment.status == "CONFIRMED").order_by(Payment.created_at.desc())
+        )
+        cqr_row = db.scalar(
+            select(CustomQRPayment).where(CustomQRPayment.order_id == order.id, CustomQRPayment.status == "SUCCESS")
+        )
+        refund_amt = pay_row.amount if pay_row else (cqr_row.amount if cqr_row else order.total_amount)
+        pr = issue_exception_refund_in_tx(
+            db,
+            order=order,
+            amount=refund_amt,
+            reason_code="kitchen_rejection",
+            reason=reason,
+            payment=pay_row,
+            custom_qr_payment=cqr_row,
+            actor_user_id=actor_user_id,
+        )
+        payment_retained = False
+        refund_initiated = True
+        if pr.status == "PENDING":
+            pending_guest_refund_id = pr.id
+
     db.add(
         OrderCancellation(
             order_id=order.id,
             cancellation_type=cancellation_type,
             reason=reason,
             cancelled_by_user_id=actor_user_id,
-            payment_retained=True,
+            payment_retained=payment_retained,
             finance_note=finance_note,
         )
     )
@@ -1093,7 +1132,7 @@ def cancel_or_reject_order(
         entity_type="order",
         entity_id=order.order_number,
         actor_user_id=actor_user_id,
-        details={"reason": reason, "payment_retained": True, "refund_initiated": False},
+        details={"reason": reason, "payment_retained": payment_retained, "refund_initiated": refund_initiated},
     )
     if cancellation_type == "cancelled":
         try:
@@ -1103,7 +1142,7 @@ def cancel_or_reject_order(
                 order,
                 event_type="order_cancelled",
                 title=f"Order {order.order_number} Cancelled",
-                message=f"Order {order.order_number} was cancelled ({reason}). Payment records remain stored per campus policy.",
+                message=f"Order {order.order_number} was cancelled ({reason}). Customer-cancelled orders are not refunded per campus policy.",
                 send_external=True,
             )
         except ImportError:
@@ -1120,17 +1159,6 @@ def cancel_or_reject_order(
         correlation_id=f"order:{order.id}",
         payload={"order_id": str(order.id), "order_number": order.order_number, "target_status": target_status},
     )
-    if was_unpaid_pending:
-        emit_event(
-            db,
-            event_type="inventory.released",
-            event_key=f"inventory.released:cancel:{order.id}",
-            aggregate_type="order",
-            aggregate_id=str(order.id),
-            canteen_id=order.canteen_id,
-            correlation_id=f"order:{order.id}",
-            payload={"order_id": str(order.id), "reason": f"order_{target_status.lower()}"},
-        )
     emit_event(
         db,
         event_type="analytics.updated",
@@ -1142,6 +1170,10 @@ def cancel_or_reject_order(
         payload={"order_id": str(order.id), "reason": f"order_{target_status.lower()}"},
     )
     db.commit()
+    if pending_guest_refund_id is not None:
+        from app.services.refund_service import dispatch_guest_pending_refund
+
+        dispatch_guest_pending_refund(db, pending_guest_refund_id)
     db.refresh(order)
     emit_order_event_sync(str(order.canteen_id), str(order.id), f"order.{target_status.lower()}", {"status": order.status})
     return serialize_order(db, order)

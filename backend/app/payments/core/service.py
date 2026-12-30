@@ -221,11 +221,71 @@ def finalize_verified_custom_qr_payment(
     # Idempotent fast path: already confirmed!
     if payment.status == "SUCCESS" and order.payment_status == "CONFIRMED":
         token, _qr = generate_token_and_qr_for_confirmed_order(db, order)
-        if not order.inventory_deducted:
-            from app.services.inventory_service import deduct_inventory_for_order
+        if not order.inventory_deducted or not getattr(order, "portion_deducted", False):
+            from app.services.inventory_service import try_deduct_stock_for_order_atomic
 
-            deduct_inventory_for_order(db, order, actor_user_id=actor_user_id)
+            try_deduct_stock_for_order_atomic(db, order, actor_user_id=actor_user_id)
         return order, payment, token.token_code
+
+    # Idempotent replay if already marked failed due to oversell for this exact transaction reference
+    from app.services.inventory_service import SOLD_OUT_MESSAGE, try_deduct_stock_for_order_atomic
+
+    if (
+        order.status == "PAYMENT_FAILED"
+        and (getattr(order, "failure_reason", None) or "") == SOLD_OUT_MESSAGE
+        and payment.provider_transaction_reference == provider_transaction_reference
+    ):
+        return order, payment, None
+
+    # Atomically deduct portion & ingredient stock BEFORE confirming payment
+    stock_ok, stock_err = try_deduct_stock_for_order_atomic(db, order, actor_user_id=actor_user_id)
+    if not stock_ok:
+        fail_msg = stock_err or SOLD_OUT_MESSAGE
+        if order.status in ("CREATED", "PAYMENT_PENDING"):
+            transition_order_status(
+                db, order, "PAYMENT_FAILED", actor_user_id=actor_user_id, reason=fail_msg
+            )
+        order.payment_status = "FAILED"
+        order.failure_reason = fail_msg
+        payment.provider_transaction_reference = provider_transaction_reference
+        payment.failure_reason = fail_msg
+        payment.status = assert_valid_transition(payment.status, "FAILED")
+        record_transaction(
+            db,
+            payment=payment,
+            transaction_type="oversell_refund_triggered",
+            status="FAILED",
+            source=source,
+            provider_transaction_reference=provider_transaction_reference,
+            raw_summary_sanitized={"reason": fail_msg, **(raw_summary or {})},
+        )
+        from app.services.refund_service import issue_exception_refund_in_tx
+
+        pr = issue_exception_refund_in_tx(
+            db,
+            order=order,
+            amount=payment.amount,
+            reason_code="oversell",
+            reason=fail_msg,
+            custom_qr_payment=payment,
+            actor_user_id=actor_user_id,
+        )
+        if pr.status == "PENDING":
+            db.info.setdefault("_pending_guest_refund_ids", []).append(pr.id)
+        notify_custom_qr_event(
+            db,
+            order,
+            event_type="custom_qr_sold_out_refund",
+            title=f"Item Sold Out • {order.order_number}",
+            message=f"{fail_msg} "
+            + (
+                "Full amount has been credited to your wallet."
+                if order.customer_id is not None
+                else "Your payment is queued for refund to the original payment method."
+            ),
+            priority="high",
+        )
+        return order, payment, None
 
     prev_status = payment.status
     payment.status = assert_valid_transition(prev_status, "SUCCESS")
@@ -288,10 +348,7 @@ def finalize_verified_custom_qr_payment(
     # Atomic daily IST pickup token (CB-YYYYMMDD-NNN) inside same DB transaction
     token, qr = generate_token_and_qr_for_confirmed_order(db, order)
 
-    # Finalize inventory deduction safely (idempotent)
-    from app.services.inventory_service import deduct_inventory_for_order
-
-    deduct_inventory_for_order(db, order, actor_user_id=actor_user_id)
+    # Stock was already deducted atomically prior to confirming this payment.
 
     # Deactivate open attempts & stamp completed attempt
     from app.models.custom_qr import CustomQRPaymentAttempt

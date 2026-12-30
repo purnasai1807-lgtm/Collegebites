@@ -29,7 +29,7 @@ from app.models.order import Order
 from app.services import feedback_service
 from app.services.audit_service import record_audit_log
 
-router = APIRouter(prefix="/support", tags=["Reviews & Support (No Refunds)"])
+router = APIRouter(prefix="/support", tags=["Reviews & Support (No Cancellation Refunds)"])
 
 
 class ReviewCreateIn(BaseModel):

@@ -99,6 +99,20 @@ export const CashierPOSPage: React.FC = () => {
   const [closingNotes, setClosingNotes] = useState("");
 
   const addLine = (food: FoodItem) => {
+    const avail = food.available_portions;
+    if (avail !== null && avail !== undefined) {
+      const existingQty = posLines
+        .filter((p) => p.food.id === food.id)
+        .reduce((s, p) => s + p.quantity, 0);
+      if (avail <= 0) {
+        pushToast(`${food.name} is sold out.`, "error");
+        return;
+      }
+      if (existingQty + 1 > avail) {
+        pushToast(`Only ${avail} left of ${food.name}.`, "error");
+        return;
+      }
+    }
     const defVar = food.variants.find((v) => v.is_default) || food.variants[0];
     const price = defVar?.absolute_price
       ? Number(defVar.absolute_price)
@@ -256,21 +270,35 @@ export const CashierPOSPage: React.FC = () => {
               />
             </div>
             <div className="grid gap-3 sm:grid-cols-3">
-              {filteredMenu.map((item) => (
+              {filteredMenu.map((item) => {
+                const p = item.available_portions;
+                const soldOut = p !== null && p !== undefined && p <= 0;
+                const lowStock = p !== null && p !== undefined && p > 0 && p <= 5;
+                return (
                 <button
                   key={item.id}
                   type="button"
+                  disabled={soldOut}
                   onClick={() => addLine(item)}
-                  className="rounded-2xl border border-slate-200 bg-white p-3.5 text-left shadow-sm transition hover:border-[#76010d] hover:shadow-md active:scale-[0.98]"
+                  className={`rounded-2xl border p-3.5 text-left shadow-sm transition ${
+                    soldOut
+                      ? "border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed"
+                      : "border-slate-200 bg-white hover:border-[#76010d] hover:shadow-md active:scale-[0.98]"
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className={`h-2.5 w-2.5 rounded-full ${item.is_veg ? "bg-emerald-600" : "bg-red-600"}`} />
                     <span className="font-extrabold text-[#76010d] text-sm">₹{item.base_price}</span>
                   </div>
                   <div className="mt-1.5 font-bold text-slate-900 text-sm line-clamp-1">{item.name}</div>
-                  <div className="text-[11px] text-slate-500">{item.category_name}</div>
+                  <div className="flex items-center justify-between gap-1 text-[11px] text-slate-500">
+                    <span>{item.category_name}</span>
+                    {soldOut && <Badge tone="red">Sold out</Badge>}
+                    {lowStock && <Badge tone="amber">Only {p} left</Badge>}
+                  </div>
                 </button>
-              ))}
+                );
+              })}
             </div>
           </div>
 

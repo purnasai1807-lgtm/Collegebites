@@ -134,7 +134,7 @@ class Rating(Base, UUIDPrimaryKeyMixin, TimestampMixin):
 
 
 class SupportTicket(Base, UUIDPrimaryKeyMixin, TimestampMixin):
-    """Customer support & issue reporting. Strictly no refund category or refund workflow."""
+    """Customer support & issue reporting. Customer cancellations are non-refundable; exception refunds are automated for oversell and canteen/kitchen rejections."""
 
     __tablename__ = "support_tickets"
 

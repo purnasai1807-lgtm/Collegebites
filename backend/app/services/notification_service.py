@@ -777,7 +777,7 @@ def notify_duplicate_payment_investigation(db: Session, order: Order, ref_code: 
         category="payment",
         priority="critical",
         title=f"Duplicate Payment Investigation • {order.order_number}",
-        message=f"Duplicate or late payment callback ({masked_ref}) detected on order {order.order_number}. Logged for finance office review under no-refund policy.",
+        message=f"Duplicate or late payment callback ({masked_ref}) detected on order {order.order_number}. Logged for finance office review.",
         event_id_base=f"dup_pay_inv:{order.id}:{masked_ref}",
         metadata_json={"order_number": order.order_number},
     )

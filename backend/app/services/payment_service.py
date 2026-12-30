@@ -99,8 +99,27 @@ def _finalize_confirmed_payment(
     """
     now = datetime.now(timezone.utc)
     if order.status in ("CANCELLED", "REJECTED") or (
-        order.status == "PAYMENT_FAILED" and not allow_recover_payment_failed
+        order.status == "PAYMENT_FAILED"
+        and (
+            not allow_recover_payment_failed
+            or (getattr(order, "failure_reason", None) or "") == "Sorry, this item just sold out."
+        )
     ):
+        # Idempotent replay guard: if this exact payment already triggered an oversell refund, return it without double-refunding
+        if (
+            order.status == "PAYMENT_FAILED"
+            and (getattr(order, "failure_reason", None) or "") == "Sorry, this item just sold out."
+            and (
+                (provider_payment_id and payment.provider_payment_id == provider_payment_id)
+                or payment.payment_reference == payment_reference
+            )
+        ):
+            loaded = db.scalar(
+                select(Order)
+                .options(selectinload(Order.items).selectinload(OrderItem.customizations), selectinload(Order.status_history))
+                .where(Order.id == order.id)
+            )
+            return serialize_order(db, loaded)
         db.add(
             PaymentTransaction(
                 payment_id=payment.id,
@@ -125,7 +144,7 @@ def _finalize_confirmed_payment(
             alert_type="duplicate_payment_callback",
             severity="high",
             title=f"Late payment capture on terminal order {order.order_number}",
-            description=f"Captured payment callback ({payment_reference}) arrived for {order.status} order {order.order_number}. Retained under no-refund ledger conflict review.",
+            description=f"Captured payment callback ({payment_reference}) arrived for {order.status} order {order.order_number}. Logged for finance conflict review.",
             canteen_id=order.canteen_id,
             order_id=order.id,
             metadata={"order_status": order.status, "payment_reference": payment_reference},
@@ -175,10 +194,10 @@ def _finalize_confirmed_payment(
         receipt = create_receipt_for_order(db, order, token, qr, payment)
         ensure_customer_receipt_print_job(db, order, receipt, payment=payment, actor_user_id=actor_user_id)
         ensure_kitchen_receipt_print_job(db, order, receipt, payment=payment, actor_user_id=actor_user_id)
-        if not order.inventory_deducted:
-            from app.services.inventory_service import deduct_inventory_for_order
+        if not order.inventory_deducted or not getattr(order, "portion_deducted", False):
+            from app.services.inventory_service import try_deduct_stock_for_order_atomic
 
-            deduct_inventory_for_order(db, order, actor_user_id=actor_user_id)
+            try_deduct_stock_for_order_atomic(db, order, actor_user_id=actor_user_id)
         try:
             from app.services.invoice_service import ensure_invoice_for_order
 
@@ -191,6 +210,108 @@ def _finalize_confirmed_payment(
             select(Order)
             .options(selectinload(Order.items).selectinload(OrderItem.customizations), selectinload(Order.status_history))
             .where(Order.id == order.id)
+        )
+        return serialize_order(db, loaded)
+
+    # GOAL 2: Atomically deduct portion & ingredient stock BEFORE confirming payment!
+    # First successful payment confirmed by the server wins; concurrent loser fails atomically.
+    from app.services.inventory_service import SOLD_OUT_MESSAGE, try_deduct_stock_for_order_atomic
+
+    stock_ok, stock_err = try_deduct_stock_for_order_atomic(db, order, actor_user_id=actor_user_id)
+    if not stock_ok:
+        fail_msg = stock_err or SOLD_OUT_MESSAGE
+        if order.status in ("CREATED", "PAYMENT_PENDING"):
+            transition_order_status(
+                db, order, "PAYMENT_FAILED", actor_user_id=actor_user_id, reason=fail_msg
+            )
+        order.payment_status = "FAILED"
+        order.failure_reason = fail_msg
+        payment.status = "FAILED"
+        payment.failure_reason = fail_msg
+        if provider_payment_id:
+            payment.provider_payment_id = provider_payment_id
+        if payment_method:
+            payment.method = payment_method
+        payment.payment_reference = payment_reference
+        payment.recorded_by_user_id = actor_user_id
+
+        # Release pickup slot if reserved
+        resv = db.scalar(select(SlotReservation).where(SlotReservation.order_id == order.id))
+        if resv and resv.status == "reserved":
+            resv.status = "released"
+            slot = db.scalar(select(PickupSlot).where(PickupSlot.id == resv.pickup_slot_id).with_for_update())
+            if slot and slot.reserved_count > 0:
+                slot.reserved_count -= 1
+                safe_redis(lambda r: r.decr(f"cb:slot:{slot.id}:reserved"))
+
+        # Counter POS: never mark confirmed, never auto-wallet-credit — tell cashier to reverse POS payment
+        if payment.provider == "counter_pos":
+            db.add(
+                PaymentTransaction(
+                    payment_id=payment.id,
+                    order_id=order.id,
+                    transaction_type="pos_sold_out_conflict",
+                    amount=payment.amount,
+                    status="CONFLICT",
+                    external_reference=payment_reference,
+                    raw_summary={"reason": fail_msg, **(raw_summary or {})},
+                )
+            )
+            record_audit_log(
+                db,
+                action="payment.pos_sold_out",
+                entity_type="order",
+                entity_id=order.order_number,
+                actor_user_id=actor_user_id,
+                details={"reason": fail_msg, "payment_method": payment.method},
+            )
+            db.commit()
+            raise HTTPException(
+                status_code=409,
+                detail="Sorry, this item just sold out. Please return or reverse the payment.",
+            )
+
+        # Online payment already captured: trigger approved exception (a) oversell refund
+        from app.services.refund_service import dispatch_guest_pending_refund, issue_exception_refund_in_tx
+
+        db.add(
+            PaymentTransaction(
+                payment_id=payment.id,
+                order_id=order.id,
+                transaction_type="oversell_refund_triggered",
+                amount=payment.amount,
+                status="FAILED",
+                external_reference=payment_reference,
+                raw_summary={"reason": fail_msg, **(raw_summary or {})},
+            )
+        )
+        pr = issue_exception_refund_in_tx(
+            db,
+            order=order,
+            amount=payment.amount,
+            reason_code="oversell",
+            reason=fail_msg,
+            payment=payment,
+            actor_user_id=actor_user_id,
+        )
+        order_id_val = order.id
+        canteen_id_val = order.canteen_id
+        order_number_val = order.order_number
+        pending_guest_rf_id = pr.id if pr.status == "PENDING" else None
+        db.commit()
+        if pending_guest_rf_id is not None:
+            dispatch_guest_pending_refund(db, pending_guest_rf_id)
+        emit_order_event_sync(
+            str(canteen_id_val),
+            str(order_id_val),
+            "order.failed",
+            {"order_number": order_number_val, "status": "PAYMENT_FAILED", "failure_reason": fail_msg},
+        )
+        db.expire_all()
+        loaded = db.scalar(
+            select(Order)
+            .options(selectinload(Order.items).selectinload(OrderItem.customizations), selectinload(Order.status_history))
+            .where(Order.id == order_id_val)
         )
         return serialize_order(db, loaded)
 
@@ -293,10 +414,7 @@ def _finalize_confirmed_payment(
         except ImportError:
             pass
 
-        from app.services.inventory_service import deduct_inventory_for_order
-
-        deduct_inventory_for_order(db, order, actor_user_id=actor_user_id)
-
+        # Stock was already deducted atomically inside this transaction prior to confirming payment.
         record_audit_log(
             db,
             action="payment.confirmed",
@@ -895,6 +1013,41 @@ def handle_razorpay_webhook(db: Session, raw_body: bytes, x_razorpay_signature: 
             return {"status": "already_processed", "event_id": event_id}
 
     if event_type in ("payment.captured", "order.paid") and rzp_order_id:
+        # Check if this Razorpay order is a spend-only Wallet top-up
+        from app.models.wallet import WalletTopup
+        from app.services.wallet_service import confirm_razorpay_topup_in_tx
+
+        topup_ro = db.scalar(select(WalletTopup).where(WalletTopup.razorpay_order_id == rzp_order_id))
+        if topup_ro is not None:
+            topup = db.scalar(select(WalletTopup).where(WalletTopup.id == topup_ro.id).with_for_update())
+            amt_paise = (
+                payment_entity.get("amount")
+                if payment_entity.get("amount") is not None
+                else order_entity.get("amount_paid")
+            )
+            curr_val = payment_entity.get("currency") or order_entity.get("currency")
+            expected_paise = int((topup.amount * 100).quantize(Decimal("1")))
+            if (amt_paise is not None and int(amt_paise) != expected_paise) or (
+                curr_val and str(curr_val).upper() != topup.currency.upper()
+            ):
+                evt.processed = True
+                evt.processing_error = "wallet_topup_amount_or_currency_mismatch"
+                evt.processed_at = datetime.now(timezone.utc)
+                db.commit()
+                return {"status": "discrepancy_flagged", "event_id": event_id}
+
+            evt.processed = True
+            evt.processed_at = datetime.now(timezone.utc)
+            confirm_razorpay_topup_in_tx(
+                db,
+                topup=topup,
+                razorpay_payment_id=rzp_payment_id or rzp_order_id,
+                actor_user_id=topup.user_id,
+                source="webhook",
+            )
+            db.commit()
+            return {"status": "processed", "event_id": event_id, "purpose": "wallet_topup"}
+
         pay_row_ro = _resolve_payment_by_provider_order(db, provider_order_id=rzp_order_id, provider="razorpay")
         if pay_row_ro:
             order = db.scalar(select(Order).where(Order.id == pay_row_ro.order_id).with_for_update())
@@ -945,7 +1098,7 @@ def handle_razorpay_webhook(db: Session, raw_body: bytes, x_razorpay_signature: 
                     except HTTPException:
                         pass
                     return {"status": "late_capture_conflict_logged", "event_id": event_id}
-                _finalize_confirmed_payment(
+                out_res = _finalize_confirmed_payment(
                     db,
                     order=order,
                     payment=payment,
@@ -956,9 +1109,31 @@ def handle_razorpay_webhook(db: Session, raw_body: bytes, x_razorpay_signature: 
                     raw_summary={"webhook_event": event_type, "method": payment_entity.get("method")},
                     allow_recover_payment_failed=True,
                 )
+                if out_res.status == "PAYMENT_FAILED" and out_res.failure_reason == "Sorry, this item just sold out.":
+                    return {
+                        "status": (
+                            "sold_out_refunded"
+                            if out_res.refund_status == "COMPLETED"
+                            else "sold_out_flagged_for_staff"
+                        ),
+                        "event_id": event_id,
+                        "message": out_res.failure_reason,
+                    }
                 return {"status": "processed", "event_id": event_id}
 
     elif event_type == "payment.failed" and rzp_order_id:
+        from app.models.wallet import WalletTopup
+
+        topup_fail = db.scalar(
+            select(WalletTopup).where(WalletTopup.razorpay_order_id == rzp_order_id).with_for_update()
+        )
+        if topup_fail and topup_fail.status == "PENDING":
+            topup_fail.status = "FAILED"
+            topup_fail.failure_reason = payment_entity.get("error_description") or "Webhook payment failed"
+            evt.processed = True
+            evt.processed_at = datetime.now(timezone.utc)
+            db.commit()
+            return {"status": "processed", "event_id": event_id, "purpose": "wallet_topup"}
         pay_row_ro = _resolve_payment_by_provider_order(db, provider_order_id=rzp_order_id, provider="razorpay")
         if pay_row_ro:
             order = db.scalar(select(Order).where(Order.id == pay_row_ro.order_id).with_for_update())
@@ -998,12 +1173,6 @@ def mark_payment_failed(db: Session, *, order: Order, payment: Payment, reason: 
 
     if was_pending:
         transition_order_status(db, order, "PAYMENT_FAILED", reason=reason)
-        try:
-            from app.services.inventory_service import release_inventory_reservation_for_order
-
-            release_inventory_reservation_for_order(db, order)
-        except ImportError:
-            pass
     rollback_unpaid_incentives(db, order)
 
     db.add(
@@ -1018,17 +1187,6 @@ def mark_payment_failed(db: Session, *, order: Order, payment: Payment, reason: 
     )
     from app.services.event_engine_service import emit_event
 
-    if was_pending:
-        emit_event(
-            db,
-            event_type="inventory.released",
-            event_key=f"inventory.released:pay_fail:{order.id}:{payment.id}",
-            aggregate_type="order",
-            aggregate_id=str(order.id),
-            canteen_id=order.canteen_id,
-            correlation_id=f"order:{order.id}",
-            payload={"order_id": str(order.id), "reason": "payment_failed"},
-        )
     emit_event(
         db,
         event_type="analytics.updated",
@@ -1126,7 +1284,10 @@ def retry_online_payment(
         if ps:
             slot_target_dt = datetime.combine(ps.slot_date, ps.start_time, tzinfo=get_college_tz())
     sched_map = compute_schedule_availability_map(db, food_ids, target_dt=slot_target_dt, food_items_map=food_map)
-    needed_ingredients: dict[UUID, Decimal] = {}
+    requested_qty_by_food: dict[UUID, int] = {}
+    for oi in order.items:
+        if oi.food_item_id:
+            requested_qty_by_food[oi.food_item_id] = requested_qty_by_food.get(oi.food_item_id, 0) + int(oi.quantity or 0)
     for oi in order.items:
         if not oi.food_item_id:
             continue
@@ -1138,13 +1299,10 @@ def retry_online_payment(
             raise HTTPException(status_code=400, detail=f"{oi.item_name}'s category is currently inactive")
         if not food.is_available or food.insufficient_ingredients:
             raise HTTPException(status_code=400, detail=f"{food.name} is currently out of stock or unavailable")
+        if food.available_portions is not None and requested_qty_by_food.get(food.id, 0) > food.available_portions:
+            raise HTTPException(status_code=400, detail=f"Only {food.available_portions} left of {food.name}.")
         if not sched_map.get(food.id, True):
             raise HTTPException(status_code=400, detail=f"{food.name} is outside its scheduled serving hours or validity period")
-        recipe = db.scalar(select(Recipe).where(Recipe.food_item_id == food.id))
-        if recipe:
-            for req in db.scalars(select(RecipeIngredient).where(RecipeIngredient.recipe_id == recipe.id)).all():
-                per_unit = (req.quantity_required * Decimal(oi.quantity)) / Decimal(max(1, recipe.yield_portions))
-                needed_ingredients[req.ingredient_id] = needed_ingredients.get(req.ingredient_id, Decimal("0.000")) + per_unit
 
     if order.status == "PAYMENT_FAILED":
         if order.pickup_slot_id:
@@ -1157,12 +1315,9 @@ def retry_online_payment(
                 resv.status = "reserved"
                 resv.expires_at = datetime.now(timezone.utc) + timedelta(minutes=15)
                 safe_redis(lambda r: r.incr(f"cb:slot:{slot.id}:reserved"))
-        if needed_ingredients:
-            from app.services.inventory_service import reserve_inventory_for_order
-
-            reserve_inventory_for_order(db, order.canteen_id, needed_ingredients)
         order.status = "PAYMENT_PENDING"
         order.payment_status = "PENDING"
+        order.failure_reason = None
         db.add(
             OrderStatusHistory(
                 order_id=order.id,
@@ -1271,6 +1426,210 @@ def collect_counter_payment(db: Session, payload: CounterPaymentCollectRequest, 
         actor_user_id=cashier_user_id,
         raw_summary={"collected_by": str(cashier_user_id), "method": payload.payment_method},
     )
+
+
+def pay_order_with_wallet(db: Session, *, order_id: UUID, user_id: UUID) -> OrderOut:
+    """
+    Pay for an order using the logged-in user's spend-only wallet.
+    Stock deduction and wallet debit occur in the SAME database transaction:
+    - If stock is insufficient -> order fails with 'Sorry, this item just sold out.'; wallet untouched.
+    - If wallet balance is insufficient -> stock savepoint is rolled back; HTTP 400 raised; zero stock lost.
+    - If both succeed -> order confirmed, token/QR/receipt generated, committed atomically.
+    """
+    from app.services.inventory_service import SOLD_OUT_MESSAGE, try_deduct_stock_for_order_atomic
+    from app.services.wallet_service import debit_wallet
+
+    order = db.scalar(
+        select(Order)
+        .options(selectinload(Order.items).selectinload(OrderItem.customizations), selectinload(Order.status_history))
+        .where(Order.id == order_id)
+        .with_for_update()
+    )
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.is_guest or order.customer_id != user_id:
+        raise HTTPException(status_code=403, detail="Only the signed-in order owner can pay with wallet.")
+    if order.status in ("CANCELLED", "REJECTED"):
+        raise HTTPException(status_code=409, detail=f"Cannot pay for a {order.status} order.")
+
+    payment = db.scalar(select(Payment).where(Payment.order_id == order.id).with_for_update())
+    if not payment:
+        payment = Payment(
+            order_id=order.id,
+            provider="wallet",
+            method="wallet",
+            amount=order.total_amount,
+            currency="INR",
+            status="PENDING",
+        )
+        db.add(payment)
+        db.flush()
+
+    if order.payment_status == "CONFIRMED" and payment.status == "CONFIRMED":
+        return serialize_order(db, order)
+    if order.status == "PAYMENT_FAILED" and (getattr(order, "failure_reason", None) or "") == SOLD_OUT_MESSAGE:
+        return serialize_order(db, order)
+
+    # Step 1: Atomic stock deduction (FoodItem sorted -> InventoryItem sorted) inside savepoint
+    stock_ok, stock_err = try_deduct_stock_for_order_atomic(db, order, actor_user_id=user_id)
+    if not stock_ok:
+        fail_msg = stock_err or SOLD_OUT_MESSAGE
+        if order.status in ("CREATED", "PAYMENT_PENDING"):
+            transition_order_status(db, order, "PAYMENT_FAILED", actor_user_id=user_id, reason=fail_msg)
+        order.payment_status = "FAILED"
+        order.failure_reason = fail_msg
+        payment.status = "FAILED"
+        payment.failure_reason = fail_msg
+        resv = db.scalar(select(SlotReservation).where(SlotReservation.order_id == order.id))
+        if resv and resv.status == "reserved":
+            resv.status = "released"
+            slot = db.scalar(select(PickupSlot).where(PickupSlot.id == resv.pickup_slot_id).with_for_update())
+            if slot and slot.reserved_count > 0:
+                slot.reserved_count -= 1
+                safe_redis(lambda r: r.decr(f"cb:slot:{slot.id}:reserved"))
+        db.commit()
+        db.expire_all()
+        loaded = db.scalar(
+            select(Order)
+            .options(selectinload(Order.items).selectinload(OrderItem.customizations), selectinload(Order.status_history))
+            .where(Order.id == order_id)
+        )
+        return serialize_order(db, loaded)
+
+    # Step 2: Atomic wallet debit in the SAME transaction — rollback everything if insufficient balance!
+    wallet_ref = f"order:{order.id}"
+    try:
+        debit_wallet(
+            db,
+            user_id=user_id,
+            amount=payment.amount,
+            entry_type="purchase",
+            reference=wallet_ref,
+            order_id=order.id,
+            payment_id=payment.id,
+            description=f"Wallet payment for order {order.order_number}",
+        )
+    except HTTPException:
+        db.rollback()
+        raise
+
+    now = datetime.now(timezone.utc)
+    payment.provider = "wallet"
+    payment.method = "wallet"
+    payment.status = "CONFIRMED"
+    payment.provider_payment_id = wallet_ref
+    payment.payment_reference = wallet_ref
+    payment.confirmed_at = now
+    payment.recorded_by_user_id = user_id
+
+    db.add(
+        PaymentTransaction(
+            payment_id=payment.id,
+            order_id=order.id,
+            transaction_type="wallet_debit",
+            amount=payment.amount,
+            status="CONFIRMED",
+            external_reference=wallet_ref,
+            raw_summary={"payment_method": "wallet"},
+        )
+    )
+
+    order.payment_status = "CONFIRMED"
+    order.payment_method = "wallet"
+    order.failure_reason = None
+    if order.paid_at is None:
+        order.paid_at = now
+    if order.prep_deadline_at is None:
+        order.prep_deadline_at = now + timedelta(minutes=30)
+    est_mins = max(1, int(order.estimated_prep_minutes or 12))
+    dynamic_eta = now + timedelta(minutes=est_mins)
+    order.estimated_pickup_at = dynamic_eta if dynamic_eta < order.prep_deadline_at else order.prep_deadline_at
+
+    if order.counter_id is None or (order.location_qr_id is None and order.order_channel != "pos"):
+        from app.services.queue_service import select_optimal_counter
+
+        total_qty = sum(int(it.quantity or 1) for it in (order.items or []))
+        is_express_eligible = total_qty <= 3 and int(order.estimated_prep_minutes or 12) <= 6
+        assigned_counter_id, assign_reason = select_optimal_counter(
+            db,
+            canteen_id=order.canteen_id,
+            is_express_eligible=is_express_eligible,
+            lock_for_assignment=True,
+        )
+        order.counter_id = assigned_counter_id
+        db.add(
+            OrderStatusHistory(
+                order_id=order.id,
+                from_status=order.status,
+                to_status=order.status,
+                changed_by_user_id=user_id,
+                reason=f"Counter auto-assigned ({assign_reason})",
+                metadata_json={"event": "counter_assigned", "counter_id": str(order.counter_id), "reason": assign_reason},
+            )
+        )
+
+    if order.status in ("CREATED", "PAYMENT_PENDING", "PAYMENT_FAILED"):
+        transition_order_status(
+            db,
+            order,
+            "PAYMENT_CONFIRMED",
+            actor_user_id=user_id,
+            reason="Wallet payment confirmed atomically",
+            metadata={"event": "payment_verified", "payment_method": "wallet"},
+        )
+    if order.status == "PAYMENT_CONFIRMED":
+        transition_order_status(
+            db,
+            order,
+            "PLACED",
+            actor_user_id=user_id,
+            reason="Order entered kitchen queue automatically",
+            metadata={"event": "order_queued", "counter_id": str(order.counter_id)},
+        )
+
+    token, qr = generate_token_and_qr_for_confirmed_order(db, order)
+    receipt = create_receipt_for_order(db, order, token, qr, payment)
+    ensure_customer_receipt_print_job(db, order, receipt, payment=payment, actor_user_id=user_id)
+    kitchen_print_job = ensure_kitchen_receipt_print_job(db, order, receipt, payment=payment, actor_user_id=user_id)
+    try:
+        from app.services.invoice_service import ensure_invoice_for_order
+
+        ensure_invoice_for_order(db, order, payment=payment)
+    except ImportError:
+        pass
+
+    record_audit_log(
+        db,
+        action="payment.wallet_confirmed",
+        entity_type="order",
+        entity_id=order.order_number,
+        actor_user_id=user_id,
+        details={"payment_reference": wallet_ref, "pickup_token": token.token_code, "amount": str(payment.amount)},
+    )
+    canteen_id_val = order.canteen_id
+    order_number_val = order.order_number
+    token_code_val = token.token_code
+    db.commit()
+    invalidate_board_and_queue(canteen_id_val)
+    emit_order_event_sync(
+        str(canteen_id_val),
+        str(order_id),
+        "order.placed",
+        {
+            "order_number": order_number_val,
+            "pickup_token": token_code_val,
+            "status": "PLACED",
+            "payment_method": "wallet",
+            "kitchen_print_job_id": str(kitchen_print_job.id) if kitchen_print_job else None,
+        },
+    )
+    db.expire_all()
+    loaded = db.scalar(
+        select(Order)
+        .options(selectinload(Order.items).selectinload(OrderItem.customizations), selectinload(Order.status_history))
+        .where(Order.id == order_id)
+    )
+    return serialize_order(db, loaded)
 
 
 def reconcile_payment(db: Session, payload: ReconcileRequest, actor_user_id: UUID) -> PaymentReconciliation:

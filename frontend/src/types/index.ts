@@ -155,6 +155,7 @@ export interface FoodItem {
   popularity_score: number;
   is_available: boolean;
   is_active: boolean;
+  available_portions?: number | null;
   insufficient_ingredients: boolean;
   pending_restore_approval?: boolean;
   category_is_active?: boolean;
@@ -188,6 +189,7 @@ export interface CartSummary {
     addon_total_per_unit: string;
     line_subtotal: string;
     special_instructions?: string | null;
+    available_portions?: number | null;
     customizations: {
       customization_type: string;
       option_name: string;
@@ -268,6 +270,9 @@ export interface Order {
   razorpay_order_id?: string | null;
   razorpay_key_id?: string | null;
   cancellation_policy_text?: string | null;
+  failure_reason?: string | null;
+  refund_status?: string | null;
+  refund_message?: string | null;
   created_at: string;
   confirmed_at?: string | null;
   ready_at?: string | null;

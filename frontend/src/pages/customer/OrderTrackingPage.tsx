@@ -821,8 +821,22 @@ export const OrderTrackingPage: React.FC = () => {
             )}
           </div>
           <div className="flex flex-wrap gap-2">
+            {order.failure_reason && (
+              <div className="w-full rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-900">
+                <div className="font-bold">{order.failure_reason}</div>
+                {order.refund_message && (
+                  <div className="mt-0.5 text-red-800">{order.refund_message}</div>
+                )}
+              </div>
+            )}
+            {!order.failure_reason && order.refund_message && (
+              <div className="w-full rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-semibold text-emerald-900">
+                {order.refund_message}
+              </div>
+            )}
             {order.payment_status !== "CONFIRMED" &&
               order.payment_method !== "custom_qr" &&
+              order.failure_reason !== "Sorry, this item just sold out." &&
               ["PAYMENT_PENDING", "PAYMENT_FAILED"].includes(order.status) && (
               <>
                 <Button size="sm" variant="primary" disabled={busy || !isOnline} onClick={() => void handleRetryOnlinePayment()}>
@@ -1094,7 +1108,7 @@ export const OrderTrackingPage: React.FC = () => {
       <ConfirmModal
         open={confirmCancelOpen}
         title={`Cancel Order ${order.order_number}?`}
-        message="Are you sure you want to cancel this order? Note: Paid orders cannot be refunded through the CollegeBites app per college policy."
+        message="Are you sure you want to cancel this order? Note: Customer-cancelled paid orders are not refunded through the CollegeBites app. (Automatic refunds apply only on oversell or canteen/kitchen rejection.)"
         confirmLabel="Confirm Cancellation"
         busy={busy}
         onCancel={() => setConfirmCancelOpen(false)}

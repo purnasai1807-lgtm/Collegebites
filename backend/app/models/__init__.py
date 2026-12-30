@@ -55,6 +55,12 @@ from app.models.order import (
     PickupSlot,
     SlotReservation,
 )
+from app.models.wallet import (
+    PendingRefund,
+    Wallet,
+    WalletTopup,
+    WalletTransaction,
+)
 from app.models.payment import (
     DailyTokenCounter,
     Invoice,
@@ -235,6 +241,10 @@ __all__ = [
     "OrderCancellation",
     "OrderAssignment",
     "SlotReservation",
+    "Wallet",
+    "WalletTransaction",
+    "WalletTopup",
+    "PendingRefund",
     "Payment",
     "PaymentTransaction",
     "PaymentWebhookEvent",

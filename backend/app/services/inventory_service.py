@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 from reportlab.lib.pagesizes import A4
 from reportlab.pdfgen import canvas
-from sqlalchemy import desc, func, or_, select
+from sqlalchemy import desc, func, or_, select, update
 from sqlalchemy import event as sa_event
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -65,6 +65,12 @@ ACTIVE_ORDER_STATUSES = (
     "PREPARING",
     "READY",
 )
+
+SOLD_OUT_MESSAGE = "Sorry, this item just sold out."
+
+
+class _InsufficientStockError(Exception):
+    """Internal control-flow exception to roll back an atomic order deduction savepoint."""
 
 
 def _log_inv_audit(
@@ -471,6 +477,187 @@ def release_inventory_reservation_for_order(db: Session, order: Order) -> None:
             inv.reserved_quantity = max(Decimal("0.000"), inv.reserved_quantity - rel_qty)
     db.flush()
     refresh_food_item_ingredient_sufficiency(db, order.canteen_id, require_restore_approval=False)
+
+
+def try_deduct_stock_for_order_atomic(
+    db: Session,
+    order: Order,
+    actor_user_id: Optional[UUID] = None,
+) -> tuple[bool, Optional[str]]:
+    """
+    Atomically deduct BOTH portion stock (`food_items.available_portions`) AND recipe ingredient stock
+    for an order inside a single DB savepoint.
+    - All-or-nothing for multi-item orders: any shortfall rolls back the entire savepoint.
+    - Uses consistent lock ordering (FoodItem by id ASC -> InventoryItem by id ASC) to prevent deadlocks.
+    - Idempotent: never deducts twice if already deducted.
+    Returns (True, None) on success or (False, SOLD_OUT_MESSAGE) on shortfall.
+    """
+    if order.portion_deducted and order.inventory_deducted:
+        return True, None
+
+    order_items = db.scalars(select(OrderItem).where(OrderItem.order_id == order.id)).all()
+    qty_by_food: dict[UUID, int] = {}
+    for oi in order_items:
+        if oi.food_item_id and int(oi.quantity or 0) > 0:
+            qty_by_food[oi.food_item_id] = qty_by_food.get(oi.food_item_id, 0) + int(oi.quantity)
+
+    already_inv_moved = db.scalar(
+        select(StockMovement.id).where(
+            StockMovement.reference_type == "order",
+            StockMovement.reference_id == str(order.id),
+            StockMovement.movement_type == "order_deduct",
+        )
+    )
+    skip_inv = bool(order.inventory_deducted or already_inv_moved)
+    needed_map = {} if skip_inv else _compute_order_needed_ingredients(db, order.id)
+
+    changed_portion_foods: list[dict] = []
+    low_stock_targets: list[tuple[InventoryItem, str]] = []
+
+    try:
+        with db.begin_nested():
+            # 1. Lock & conditionally deduct portion stock (sorted by food_item_id to prevent deadlocks)
+            if not order.portion_deducted and qty_by_food:
+                sorted_fids = sorted(qty_by_food.keys(), key=str)
+                locked_foods = db.scalars(
+                    select(FoodItem)
+                    .where(FoodItem.id.in_(sorted_fids))
+                    .order_by(FoodItem.id.asc())
+                    .with_for_update()
+                ).all()
+                food_map = {f.id: f for f in locked_foods}
+                for fid in sorted_fids:
+                    req_qty = qty_by_food[fid]
+                    food = food_map.get(fid)
+                    if not food or not food.is_active:
+                        raise _InsufficientStockError(SOLD_OUT_MESSAGE)
+                    if food.available_portions is not None:
+                        upd_res = db.execute(
+                            update(FoodItem)
+                            .where(
+                                FoodItem.id == fid,
+                                FoodItem.available_portions.is_not(None),
+                                FoodItem.available_portions >= req_qty,
+                            )
+                            .values(available_portions=FoodItem.available_portions - req_qty)
+                        )
+                        if (upd_res.rowcount or 0) != 1:
+                            raise _InsufficientStockError(SOLD_OUT_MESSAGE)
+                        db.refresh(food, attribute_names=["available_portions"])
+                        changed_portion_foods.append(
+                            {
+                                "food_item_id": str(food.id),
+                                "name": food.name,
+                                "available_portions": food.available_portions,
+                                "is_available": food.is_available,
+                            }
+                        )
+                    elif not food.is_available or food.insufficient_ingredients:
+                        raise _InsufficientStockError(SOLD_OUT_MESSAGE)
+
+            # 2. Lock & verify & deduct recipe ingredients (all-or-nothing, exclude_reserved=False)
+            if not skip_inv and needed_map:
+                invs = db.scalars(
+                    select(InventoryItem)
+                    .where(
+                        InventoryItem.canteen_id == order.canteen_id,
+                        InventoryItem.ingredient_id.in_(list(needed_map.keys())),
+                    )
+                    .order_by(InventoryItem.id.asc())
+                    .with_for_update()
+                ).all()
+                expired_map = _expired_batch_totals_map(db, [inv.id for inv in invs])
+                ing_names = {
+                    ing.id: ing.name
+                    for ing in db.scalars(select(Ingredient).where(Ingredient.id.in_(list(needed_map.keys())))).all()
+                }
+                # Verify ALL ingredients first before mutating any row
+                for inv in invs:
+                    needed = needed_map.get(inv.ingredient_id, Decimal("0.000"))
+                    if needed <= Decimal("0.000"):
+                        continue
+                    avail = get_unexpired_stock_quantity(db, inv, exclude_reserved=False, expired_map=expired_map)
+                    if avail < needed:
+                        raise _InsufficientStockError(SOLD_OUT_MESSAGE)
+
+                for inv in invs:
+                    needed = needed_map.get(inv.ingredient_id, Decimal("0.000"))
+                    if needed <= Decimal("0.000"):
+                        continue
+                    consumed = _consume_batches(db, inv.id, needed, exclude_expired=True)
+                    inv.current_quantity = max(Decimal("0.000"), inv.current_quantity - needed)
+                    inv.reserved_quantity = max(Decimal("0.000"), inv.reserved_quantity - needed)
+                    db.add(
+                        StockMovement(
+                            inventory_item_id=inv.id,
+                            batch_id=consumed[0][0] if consumed else None,
+                            movement_type="order_deduct",
+                            quantity_delta=-needed,
+                            balance_after=inv.current_quantity,
+                            reference_type="order",
+                            reference_id=str(order.id),
+                            created_by_user_id=actor_user_id,
+                            notes=f"Deducted for order {order.order_number}",
+                        )
+                    )
+                    if consumed:
+                        try:
+                            from app.models.enterprise import TraceabilityRecord
+
+                            for b_id, b_taken, _b_exp, _b_cost in consumed:
+                                if not b_id:
+                                    continue
+                                b_obj = db.get(StockBatch, b_id)
+                                missing = []
+                                if not (b_obj and b_obj.supplier_id):
+                                    missing.append("supplier_id")
+                                if not (b_obj and b_obj.purchase_order_id):
+                                    missing.append("purchase_order_id")
+                                if not (b_obj and b_obj.goods_receipt_id):
+                                    missing.append("goods_receipt_id")
+                                missing.append("production_batch_id")
+                                db.add(
+                                    TraceabilityRecord(
+                                        canteen_id=order.canteen_id,
+                                        supplier_id=b_obj.supplier_id if b_obj else None,
+                                        purchase_order_id=b_obj.purchase_order_id if b_obj else None,
+                                        goods_receipt_id=b_obj.goods_receipt_id if b_obj else None,
+                                        stock_batch_id=b_id,
+                                        order_id=order.id,
+                                        trace_completeness="partial",
+                                        missing_links=missing,
+                                        notes=f"Direct order deduction {b_taken} {inv.unit} for order {order.order_number}",
+                                    )
+                                )
+                        except Exception:
+                            pass
+                    if inv.current_quantity <= inv.reorder_level:
+                        low_stock_targets.append((inv, ing_names.get(inv.ingredient_id, "Ingredient")))
+                db.flush()
+
+            order.portion_deducted = True
+            order.inventory_deducted = True
+            db.flush()
+    except _InsufficientStockError:
+        return False, SOLD_OUT_MESSAGE
+    except IntegrityError:
+        # Concurrent duplicate deduction blocked by uq_stock_movement_order_deduct
+        order.portion_deducted = True
+        order.inventory_deducted = True
+        return True, None
+
+    if needed_map and not skip_inv:
+        refresh_food_item_ingredient_sufficiency(db, order.canteen_id)
+        for inv_low, ing_name in low_stock_targets:
+            _trigger_low_stock_alert_if_needed(db, inv_low, ing_name, canteen_id=order.canteen_id)
+    if changed_portion_foods:
+        _queue_inv_ws_event(
+            db,
+            order.canteen_id,
+            "menu.availability_changed",
+            {"canteen_id": str(order.canteen_id), "changed": changed_portion_foods},
+        )
+    return True, None
 
 
 def deduct_inventory_for_order(db: Session, order: Order, actor_user_id: Optional[UUID] = None) -> None:

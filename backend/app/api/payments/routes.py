@@ -17,6 +17,7 @@ from app.core.permissions import (
     AuthenticatedPrincipal,
     client_ip_from_request,
     enforce_canteen_scope,
+    get_current_principal,
     get_optional_principal,
     require_roles,
     scoped_canteen_for_principal,
@@ -36,7 +37,10 @@ from app.schemas.payment import (
 )
 from app.services import payment_service, reconciliation_service
 
-router = APIRouter(prefix="/payments", tags=["Payments (Razorpay Only • No Refunds)"])
+router = APIRouter(
+    prefix="/payments",
+    tags=["Payments (No Cancellation Refunds • Auto Refund on Oversell/Rejection)"],
+)
 
 
 @router.get("/razorpay/config")
@@ -142,6 +146,15 @@ def retry_payment(
         is_staff=is_staff,
         guest_access_token=guest_token or x_guest_token,
     )
+
+
+@router.post("/wallet/pay/{order_id}", response_model=OrderOut)
+def pay_with_wallet(
+    order_id: UUID,
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+):
+    return payment_service.pay_order_with_wallet(db, order_id=order_id, user_id=principal.user.id)
 
 
 @router.post("/counter/collect", response_model=OrderOut)

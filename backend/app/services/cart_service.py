@@ -107,6 +107,12 @@ def calculate_cart_summary(
     addon_map = {a.id: a for a in db.scalars(select(FoodAddon).where(FoodAddon.id.in_(addon_ids))).all()} if addon_ids else {}
     sched_map = compute_schedule_availability_map(db, food_ids, food_items_map=food_map)
 
+    # Sum quantities across ALL cart lines per food_item_id for combined portion validation
+    total_qty_by_food: dict[UUID, int] = {}
+    for ci in cart.items:
+        total_qty_by_food[ci.food_item_id] = total_qty_by_food.get(ci.food_item_id, 0) + int(ci.quantity or 0)
+    portion_error_reported: set[UUID] = set()
+
     for ci in cart.items:
         food = food_map.get(ci.food_item_id)
         if not food or not food.is_active or food.canteen_id != canteen.id:
@@ -117,6 +123,15 @@ def calculate_cart_summary(
             validation_errors.append(f"{food.name} belongs to an inactive category.")
         if not food.is_available or food.insufficient_ingredients:
             validation_errors.append(f"{food.name} is currently unavailable.")
+        if food.available_portions is not None and food.id not in portion_error_reported:
+            if food.available_portions <= 0:
+                validation_errors.append(f"{food.name} is sold out.")
+                portion_error_reported.add(food.id)
+            elif total_qty_by_food.get(food.id, 0) > food.available_portions:
+                validation_errors.append(
+                    f"Only {food.available_portions} left of {food.name} (you have {total_qty_by_food[food.id]} in your cart)."
+                )
+                portion_error_reported.add(food.id)
         if not sched_map.get(food.id, True):
             validation_errors.append(f"{food.name} is outside its scheduled serving hours or validity period.")
 
@@ -177,6 +192,7 @@ def calculate_cart_summary(
                 addon_total_per_unit=addon_per_unit,
                 line_subtotal=line_sub,
                 special_instructions=ci.special_instructions,
+                available_portions=food.available_portions,
                 customizations=cust_outs,
             )
         )
@@ -312,6 +328,8 @@ def add_item_to_cart(
         raise HTTPException(status_code=400, detail=f"{food.name}'s category is currently unavailable")
     if not food.is_available or food.insufficient_ingredients:
         raise HTTPException(status_code=400, detail=f"{food.name} is currently unavailable")
+    if food.available_portions is not None and food.available_portions <= 0:
+        raise HTTPException(status_code=400, detail=f"{food.name} is sold out")
     if not compute_schedule_availability_map(db, [food.id], food_items_map={food.id: food}).get(food.id, True):
         raise HTTPException(status_code=400, detail=f"{food.name} is not available in the current menu schedule or validity window")
 
@@ -328,6 +346,17 @@ def add_item_to_cart(
             raise HTTPException(status_code=400, detail="Invalid or unavailable variant selected")
 
     cart = get_active_cart(db, payload.canteen_id, user_id=user_id, guest_session_id=guest_session_id, create_if_missing=True)
+    if food.available_portions is not None:
+        existing_qty = sum(
+            int(existing_ci.quantity or 0)
+            for existing_ci in (cart.items or [])
+            if existing_ci.food_item_id == food.id
+        )
+        if existing_qty + int(payload.quantity) > food.available_portions:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Only {food.available_portions} left of {food.name} (already {existing_qty} in cart).",
+            )
     ci = CartItem(
         cart_id=cart.id,
         food_item_id=food.id,
@@ -403,10 +432,28 @@ def update_cart_item(
         raise HTTPException(status_code=400, detail=f"{food.name}'s category is currently unavailable")
     if not food.is_available or food.insufficient_ingredients:
         raise HTTPException(status_code=400, detail=f"{food.name} is currently unavailable")
+    if food.available_portions is not None and food.available_portions <= 0:
+        raise HTTPException(status_code=400, detail=f"{food.name} is sold out")
     if not compute_schedule_availability_map(db, [food.id], food_items_map={food.id: food}).get(food.id, True):
         raise HTTPException(status_code=400, detail=f"{food.name} is outside its scheduled serving hours or validity period")
 
     if payload.quantity is not None:
+        if food.available_portions is not None:
+            other_qty = int(
+                db.scalar(
+                    select(func.coalesce(func.sum(CartItem.quantity), 0)).where(
+                        CartItem.cart_id == cart.id,
+                        CartItem.food_item_id == food.id,
+                        CartItem.id != ci.id,
+                    )
+                )
+                or 0
+            )
+            if other_qty + int(payload.quantity) > food.available_portions:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Only {food.available_portions} left of {food.name} (other cart lines have {other_qty}).",
+                )
         ci.quantity = payload.quantity
     if payload.variant_id is not None:
         var = db.get(FoodVariant, payload.variant_id)

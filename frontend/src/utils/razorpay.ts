@@ -207,6 +207,7 @@ export interface RazorpayCustomPaymentOptions {
   description: string;
   prefill?: { name?: string; email?: string; contact?: string };
   verifyEndpoint: string;
+  extraBody?: Record<string, any>;
   onVerified: (data: any) => void;
   onError: (err: unknown) => void;
 }
@@ -237,6 +238,7 @@ export async function openRazorpayCustomCheckout(opts: RazorpayCustomPaymentOpti
       }) => {
         try {
           const res = await api.post(opts.verifyEndpoint, {
+            ...(opts.extraBody || {}),
             razorpay_order_id: response.razorpay_order_id,
             razorpay_payment_id: response.razorpay_payment_id,
             razorpay_signature: response.razorpay_signature,

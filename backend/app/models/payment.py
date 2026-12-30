@@ -22,7 +22,7 @@ from app.models.base import Base, Money, TimestampMixin, UUIDPrimaryKeyMixin
 
 
 class Payment(Base, UUIDPrimaryKeyMixin, TimestampMixin):
-    """Payment aggregate for an order. Strictly no refund state or refund processing."""
+    """Payment aggregate for an order. Customer cancellations are non-refundable; oversell and kitchen/canteen rejections trigger exception refunds."""
 
     __tablename__ = "payments"
     __table_args__ = (

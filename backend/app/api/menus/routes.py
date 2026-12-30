@@ -156,7 +156,15 @@ def list_items(
         set_private_no_store(response)
         return items
     seed = [
-        (str(i.id), str(i.base_price), i.is_available, i.is_available_to_order, i.insufficient_ingredients, i.name)
+        (
+            str(i.id),
+            str(i.base_price),
+            i.is_available,
+            i.is_available_to_order,
+            i.available_portions,
+            i.insufficient_ingredients,
+            i.name,
+        )
         for i in items
     ]
     not_mod = apply_etag_and_check_304(request, response, seed, s_maxage=15, swr=45)
@@ -168,7 +176,7 @@ def list_items(
 @router.get("/items/{item_id}", response_model=FoodItemOut)
 def get_item(item_id: UUID, request: Request, response: Response, db: Session = Depends(get_db)):
     data = menu_service.get_food_item(db, item_id)
-    seed = (str(data.id), str(data.base_price), data.is_available, data.is_available_to_order, data.name)
+    seed = (str(data.id), str(data.base_price), data.is_available, data.is_available_to_order, data.available_portions, data.name)
     not_mod = apply_etag_and_check_304(request, response, seed, s_maxage=15, swr=45)
     if not_mod is not None:
         return not_mod
@@ -250,10 +258,18 @@ def update_item(
                 )
             return menu_service.update_food_item(db, item_id, payload, principal.user.id)
         if ROLE_KITCHEN_STAFF in principal.roles:
-            # Kitchen staff can only toggle availability
-            if payload.is_available is None:
-                raise HTTPException(status_code=400, detail="is_available boolean is required")
-            restricted = FoodItemUpdate(is_available=payload.is_available)
+            # Kitchen staff can toggle availability and update available portions
+            payload_fields = payload.model_dump(exclude_unset=True)
+            if "is_available" not in payload_fields and "available_portions" not in payload_fields:
+                raise HTTPException(
+                    status_code=400, detail="is_available or available_portions is required"
+                )
+            restricted_kwargs: dict = {}
+            if "is_available" in payload_fields:
+                restricted_kwargs["is_available"] = payload.is_available
+            if "available_portions" in payload_fields:
+                restricted_kwargs["available_portions"] = payload.available_portions
+            restricted = FoodItemUpdate(**restricted_kwargs)
             return menu_service.update_food_item(db, item_id, restricted, principal.user.id)
     return menu_service.update_food_item(db, item_id, payload, principal.user.id)
 

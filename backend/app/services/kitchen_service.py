@@ -840,7 +840,7 @@ def toggle_item_availability_from_kitchen(
 
 
 def reject_order_from_kitchen(db: Session, order_id: UUID, reason: str, staff_user_id: UUID) -> OrderOut:
-    """Reject an order from kitchen before handover while preserving immutable payment records (no refunds)."""
+    """Reject an order from kitchen before handover; paid orders trigger automatic exception refund (wallet credit for users, original method or flagged for staff for guests)."""
     out = cancel_or_reject_order(
         db,
         order_id,
@@ -851,12 +851,21 @@ def reject_order_from_kitchen(db: Session, order_id: UUID, reason: str, staff_us
     )
     order = db.get(Order, order_id)
     if order:
+        refund_note = (
+            "Full amount has been credited to your wallet."
+            if order.customer_id is not None and order.payment_status == "CONFIRMED"
+            else (
+                "A refund to your original payment method has been initiated (or flagged for staff review if unavailable)."
+                if order.payment_status == "CONFIRMED"
+                else "No payment was captured."
+            )
+        )
         notify_customer_order_event(
             db,
             order,
             event_type="order_rejected",
             title=f"Order {order.order_number} Rejected",
-            message=f"Rejected by kitchen ({reason}). Payment record is retained; contact college finance for exceptional adjustments.",
+            message=f"Rejected by kitchen ({reason}). {refund_note}",
             priority="high",
             send_external=True,
         )

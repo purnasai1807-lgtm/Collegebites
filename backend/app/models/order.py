@@ -160,7 +160,9 @@ class Order(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     delay_reason: Mapped[Optional[str]] = mapped_column(String(255))
     is_priority: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     notes: Mapped[Optional[str]] = mapped_column(Text)
+    failure_reason: Mapped[Optional[str]] = mapped_column(String(255))
     inventory_deducted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    portion_deducted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
 
     items: Mapped[list["OrderItem"]] = relationship(back_populates="order", cascade="all, delete-orphan")
     status_history: Mapped[list["OrderStatusHistory"]] = relationship(back_populates="order", cascade="all, delete-orphan")
@@ -230,7 +232,7 @@ class OrderStatusHistory(Base, UUIDPrimaryKeyMixin, TimestampMixin):
 
 
 class OrderCancellation(Base, UUIDPrimaryKeyMixin, TimestampMixin):
-    """Records order cancellation or rejection; payment records remain intact with NO refunds."""
+    """Records order cancellation or rejection. Customer cancellations retain payment; canteen/kitchen rejections trigger exception refund."""
 
     __tablename__ = "order_cancellations"
 

@@ -882,7 +882,7 @@ export const BiAnalyticsPanel: React.FC<BiAnalyticsPanelProps> = memo(
             <Card className={`p-3.5 ${cardCls}`}>
               <div className={mutedText}>Refunds</div>
               <div className="text-lg font-black text-slate-500 mt-0.5">₹{report.financial_analytics?.refunds_amount ?? "0.00"}</div>
-              <div className={`text-[10px] ${mutedText}`}>No in-app refunds policy</div>
+              <div className={`text-[10px] ${mutedText}`}>Oversell &amp; rejection exceptions only</div>
             </Card>
             <Card className={`p-3.5 ${cardCls}`}>
               <div className={mutedText}>Net Revenue</div>

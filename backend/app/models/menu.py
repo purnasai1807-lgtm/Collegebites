@@ -6,6 +6,7 @@ from typing import Optional
 from sqlalchemy import (
     JSON,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -42,6 +43,10 @@ class FoodItem(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         Index("ix_food_items_canteen_active", "canteen_id", "is_active", "is_available"),
         Index("ix_food_items_canteen_popularity", "canteen_id", "is_active", "popularity_score"),
         Index("ix_food_items_canteen_insuff", "canteen_id", "insufficient_ingredients"),
+        CheckConstraint(
+            "available_portions IS NULL OR available_portions >= 0",
+            name="ck_food_items_available_portions_non_negative",
+        ),
     )
 
     canteen_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("canteens.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -75,6 +80,7 @@ class FoodItem(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     popularity_score: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     is_available: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    available_portions: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     insufficient_ingredients: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     pending_restore_approval: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     available_from_time: Mapped[Optional[time]] = mapped_column(Time)

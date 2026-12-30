@@ -200,7 +200,16 @@ def serialize_food_item(
         station = None
     cat_active = bool(category.is_active) if category else True
     pending_restore = bool(getattr(item, "pending_restore_approval", False))
-    avail_to_order = bool(item.is_active and cat_active and item.is_available and not item.insufficient_ingredients and sched_ok)
+    avail_portions = getattr(item, "available_portions", None)
+    portions_ok = avail_portions is None or avail_portions > 0
+    avail_to_order = bool(
+        item.is_active
+        and cat_active
+        and item.is_available
+        and not item.insufficient_ingredients
+        and sched_ok
+        and portions_ok
+    )
 
     return FoodItemOut(
         id=item.id,
@@ -240,6 +249,7 @@ def serialize_food_item(
         popularity_score=item.popularity_score,
         is_available=item.is_available,
         is_active=item.is_active,
+        available_portions=avail_portions,
         insufficient_ingredients=item.insufficient_ingredients,
         pending_restore_approval=pending_restore,
         category_is_active=cat_active,
@@ -360,7 +370,11 @@ def list_food_items(
     if not include_inactive:
         stmt = stmt.where(FoodItem.is_active.is_(True), FoodCategory.is_active.is_(True))
     if available_only:
-        stmt = stmt.where(FoodItem.is_available.is_(True), FoodItem.insufficient_ingredients.is_(False))
+        stmt = stmt.where(
+            FoodItem.is_available.is_(True),
+            FoodItem.insufficient_ingredients.is_(False),
+            or_(FoodItem.available_portions.is_(None), FoodItem.available_portions > 0),
+        )
     if q:
         pattern = f"%{q.strip()}%"
         stmt = stmt.where(or_(FoodItem.name.ilike(pattern), FoodItem.description.ilike(pattern), FoodItem.ingredients_text.ilike(pattern)))
@@ -593,6 +607,28 @@ def update_food_item(db: Session, item_id: UUID, payload: FoodItemUpdate, actor_
     )
     db.commit()
     invalidate_menu(item.canteen_id)
+    if "available_portions" in updates or "is_available" in updates:
+        try:
+            from app.websockets import emit_order_event_sync
+
+            emit_order_event_sync(
+                str(item.canteen_id),
+                "inventory",
+                "menu.availability_changed",
+                {
+                    "canteen_id": str(item.canteen_id),
+                    "changed": [
+                        {
+                            "food_item_id": str(item.id),
+                            "name": item.name,
+                            "available_portions": item.available_portions,
+                            "is_available": item.is_available,
+                        }
+                    ],
+                },
+            )
+        except Exception:
+            pass
     return get_food_item(db, item.id)
 
 

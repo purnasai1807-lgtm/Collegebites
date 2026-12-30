@@ -120,7 +120,7 @@ export const SupportPage: React.FC = () => {
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900">Customer Support & Feedback</h1>
           <p className="text-xs text-slate-500">
-            Report food quality, missing items, or order discrepancies. Note: CollegeBites does not process in-app refunds.
+            Report food quality, missing items, or order discrepancies. Note: Customer-cancelled orders are non-refundable; oversold payments and canteen/kitchen rejections are automatically refunded (wallet credit for logged-in users).
           </p>
         </div>
       </div>

@@ -87,6 +87,12 @@ export const MenuTab: React.FC<{
   const [newDishAvailable, setNewDishAvailable] = useState(true);
   const [newDishFile, setNewDishFile] = useState<File | null>(null);
   const [savingDish, setSavingDish] = useState(false);
+  const [untrackedOnly, setUntrackedOnly] = useState(false);
+  const [portionDrafts, setPortionDrafts] = useState<Record<string, string>>({});
+  const untrackedCount = menuItems.filter((it) => it.available_portions == null).length;
+  const displayedMenuItems = untrackedOnly
+    ? menuItems.filter((it) => it.available_portions == null)
+    : menuItems;
 
   const [editItem, setEditItem] = useState<FoodItem | null>(null);
   const [editName, setEditName] = useState("");
@@ -419,7 +425,25 @@ export const MenuTab: React.FC<{
       </Card>
 
       <Card className="p-4 space-y-2">
-        {menuItems.map((it) => (
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+          <div className="text-xs font-bold text-slate-700">
+            Menu Items ({displayedMenuItems.length} shown •{" "}
+            <span className={untrackedCount > 0 ? "text-amber-700" : "text-emerald-700"}>
+              {untrackedCount} untracked
+            </span>
+            )
+          </div>
+          <label className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={untrackedOnly}
+              onChange={(e) => setUntrackedOnly(e.target.checked)}
+              className="rounded border-slate-300"
+            />
+            Untracked only ({untrackedCount})
+          </label>
+        </div>
+        {displayedMenuItems.map((it) => (
           <div key={it.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 py-2 text-xs">
             <div className="flex items-center gap-2.5">
               {it.images?.[0]?.image_url ? (
@@ -440,6 +464,15 @@ export const MenuTab: React.FC<{
                   <span className="text-slate-500">• {it.category_name || "Menu"}</span>
                   <span className="text-slate-400">• {it.prep_time_minutes}m</span>
                   <Badge tone={it.is_veg ? "green" : "red"}>{it.is_veg ? "Veg" : "Non-Veg"}</Badge>
+                  {it.available_portions == null ? (
+                    <Badge tone="amber">Untracked</Badge>
+                  ) : it.available_portions <= 0 ? (
+                    <Badge tone="red">Sold out (0)</Badge>
+                  ) : it.available_portions <= 5 ? (
+                    <Badge tone="amber">Only {it.available_portions} left</Badge>
+                  ) : (
+                    <Badge tone="green">{it.available_portions} left</Badge>
+                  )}
                   {!it.is_active && <Badge tone="red">Inactive</Badge>}
                   {it.pending_restore_approval && <Badge tone="amber">Pending Restore Approval</Badge>}
                   {it.is_featured && <Badge tone="amber">Featured</Badge>}
@@ -449,6 +482,65 @@ export const MenuTab: React.FC<{
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-1.5 py-1">
+                <Input
+                  type="number"
+                  min="0"
+                  placeholder="∞"
+                  value={
+                    portionDrafts[it.id] !== undefined
+                      ? portionDrafts[it.id]
+                      : it.available_portions != null
+                      ? String(it.available_portions)
+                      : ""
+                  }
+                  onChange={(e) => setPortionDrafts((prev) => ({ ...prev, [it.id]: e.target.value }))}
+                  className="h-7 w-16 px-2 text-xs"
+                  aria-label={`Available portions for ${it.name}`}
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={async () => {
+                    const raw = (portionDrafts[it.id] ?? (it.available_portions != null ? String(it.available_portions) : "")).trim();
+                    const parsed = raw === "" ? null : Number(raw);
+                    if (parsed !== null && (!Number.isInteger(parsed) || parsed < 0)) {
+                      pushToast("Portions must be a whole number >= 0, or blank for untracked.", "error");
+                      return;
+                    }
+                    try {
+                      await api.patch(`/menus/items/${it.id}`, { available_portions: parsed });
+                      syncAllMenus();
+                      pushToast(
+                        parsed === null ? `${it.name} set to untracked` : `${it.name} portions set to ${parsed}`,
+                        "success"
+                      );
+                    } catch (err) {
+                      pushToast(getApiError(err), "error");
+                    }
+                  }}
+                >
+                  Set
+                </Button>
+                {it.available_portions != null && (
+                  <button
+                    type="button"
+                    className="text-[10px] font-bold text-slate-500 hover:text-slate-800 px-1"
+                    onClick={async () => {
+                      try {
+                        await api.patch(`/menus/items/${it.id}`, { available_portions: null });
+                        setPortionDrafts((prev) => ({ ...prev, [it.id]: "" }));
+                        syncAllMenus();
+                        pushToast(`${it.name} cleared to untracked`, "info");
+                      } catch (err) {
+                        pushToast(getApiError(err), "error");
+                      }
+                    }}
+                  >
+                    Clear
+                  </button>
+                )}
+              </div>
               <Button size="sm" variant="outline" onClick={() => openEditor(it)}>
                 Edit Details & Add-ons
               </Button>

@@ -102,9 +102,9 @@ export const StudentDashboardPage: React.FC = () => {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {[
           { to: "/", title: "Order Food", desc: "Browse live menu & place orders", icon: Utensils },
+          { to: "/wallet", title: "My Wallet", desc: "Top up & view ledger (spend-only)", icon: CreditCard },
           { to: "/orders", title: "Orders & Receipts", desc: "History, pickup QR & receipts", icon: Receipt },
           { to: "/profile", title: "Profile & Security", desc: "Account details & sessions", icon: UserIcon },
-          { to: "/support", title: "Help & Support", desc: "Raise tickets or feedback", icon: HelpCircle },
         ].map((item) => {
           const Icon = item.icon;
           return (

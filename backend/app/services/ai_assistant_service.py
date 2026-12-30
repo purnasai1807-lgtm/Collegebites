@@ -36,7 +36,7 @@ from app.services import (
 BLOCKED_ACTION_PATTERNS: list[tuple[re.Pattern, str]] = [
     (re.compile(r"\b(approve|confirm|place|submit|authorize|create|generate|issue)\b.{0,30}\b(po|purchase\s*order|reorder|procurement)\b", re.I), "Purchase order creation/approval/submission"),
     (re.compile(r"\b(transfer|send|pay|disburse)\b.{0,25}\b(money|funds|vendor|supplier|payment)\b", re.I), "Financial payment / money transfer"),
-    (re.compile(r"\b(refund|reverse|chargeback)\b", re.I), "Refund processing (prohibited under CollegeBites no-refund policy)"),
+    (re.compile(r"\b(refund|reverse|chargeback)\b", re.I), "Manual refund processing (automatic refunds apply only on oversell or canteen/kitchen rejection)"),
     (re.compile(r"\b(cancel|void|reject)\b.{0,25}\b(order|bulk\s*order|po|purchase\s*order|batch)\b", re.I), "Order or batch cancellation/rejection"),
     (re.compile(r"\b(disable|deactivate|enable|hide|archive|suspend)\b.{0,25}\b(item|menu|dish|user|staff|account|canteen|counter|supplier)\b", re.I), "Account, menu, or operational status mutation"),
     (re.compile(r"\b(change|update|modify|set|edit|alter|raise|lower|delete|remove)\b.{0,30}\b(price|menu|food\s*item|recipe|stock|inventory|quantity|payment|financial|ledger|production\s*plan|batch|order|user|role)\b", re.I), "Direct operational, recipe, or financial data modification"),

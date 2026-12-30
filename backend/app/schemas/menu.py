@@ -140,6 +140,7 @@ class FoodItemCreate(BaseModel):
     valid_from: Optional[date] = None
     valid_until: Optional[date] = None
     is_available: bool = True
+    available_portions: Optional[int] = Field(default=None, ge=0, le=100000)
     variants: list[FoodVariantIn] = []
     addon_ids: list[UUID] = []
     allergen_names: list[str] = []
@@ -171,6 +172,7 @@ class FoodItemUpdate(BaseModel):
     image_url: Optional[str] = None
     is_available: Optional[bool] = None
     is_active: Optional[bool] = None
+    available_portions: Optional[int] = Field(default=None, ge=0, le=100000)
     available_from_time: Optional[time] = None
     available_until_time: Optional[time] = None
     valid_from: Optional[date] = None
@@ -213,6 +215,7 @@ class FoodItemOut(ORMModel):
     popularity_score: int
     is_available: bool
     is_active: bool
+    available_portions: Optional[int] = None
     insufficient_ingredients: bool
     pending_restore_approval: bool = False
     category_is_active: bool = True

@@ -90,7 +90,7 @@ export const ReconciliationPanel: React.FC<{
               Financial Reconciliation &amp; Settlement Ledger
             </h2>
             <p className="text-xs text-slate-500">
-              Gateway cross-checking across Orders, Razorpay &amp; Counter POS • Strictly Online-Only &amp; No Refunds Policy
+              Gateway cross-checking across Orders, Razorpay, Wallet &amp; Counter POS • No Cancellation Refunds (Auto Refunds on Oversell/Rejection)
             </p>
           </div>
           <div className="flex flex-wrap gap-2">

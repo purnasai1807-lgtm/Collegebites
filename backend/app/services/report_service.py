@@ -1672,7 +1672,7 @@ def get_analytics_report(
         "metric_definitions": {
             "gross_sales": "Sum of subtotal_amount across payment_status='CONFIRMED' orders in the selected date window.",
             "collected_payments": "Sum of Payment.amount across confirmed gateway/POS Payment records in the date window.",
-            "refunds_amount": "Always 0.00 under CollegeBites strict no-in-app-refund policy.",
+            "refunds_amount": "Total refunded under approved exception cases (oversell and canteen/kitchen rejection). Customer cancellations are non-refundable.",
             "net_revenue": "Sum of Order.total_amount on confirmed orders minus refunds (excludes unpaid/failed attempts).",
             "cancellation_rate_percent": "Cancelled + Rejected orders divided by all orders created in the date window.",
             "payment_success_rate_percent": "Confirmed Payment attempts divided by total Payment attempts created in window.",
@@ -1689,6 +1689,7 @@ def get_analytics_report(
             "refunds_amount": f"{refunds_amount:.2f}",
             "refunded_count": refunded_cnt,
             "no_refund_policy_enforced": True,
+            "exception_refund_policy": "oversell_and_kitchen_rejection",
             "historical_discounts": f"{Decimal(str(discounts)):.2f}",
             "historical_taxes": f"{Decimal(str(tax_collected)):.2f}",
             "verified_net_revenue": f"{Decimal(str(net_sales)):.2f}",

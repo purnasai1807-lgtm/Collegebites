@@ -38,10 +38,11 @@ class CollegeSettings(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         Text,
         nullable=False,
         default=(
-            "Orders confirmed after payment enter kitchen preparation immediately and cannot be refunded "
-            "through the CollegeBites app. Please verify items, canteen, and pickup slot before paying. "
-            "Any exceptional financial adjustment required outside the application is handled strictly through "
-            "the college's authorized finance office subject to applicable college policy."
+            "Orders cancelled by the customer after payment are not refunded through the CollegeBites app. "
+            "If your payment succeeds but an item sells out before confirmation, or if the canteen/kitchen "
+            "rejects a paid order, logged-in users automatically receive a full wallet credit (spendable on "
+            "orders only) and guests are refunded to the original payment method (or flagged for staff review "
+            "if unavailable). Please verify items, canteen, and pickup slot before paying."
         ),
     )
     kiosk_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)

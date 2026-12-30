@@ -256,6 +256,10 @@ def process_custom_qr_webhook(
         evt_row.processing_status = "PROCESSED"
         evt_row.processed_at = now
         db.commit()
+        for pr_id in db.info.pop("_pending_guest_refund_ids", []):
+            from app.services.refund_service import dispatch_guest_pending_refund
+
+            dispatch_guest_pending_refund(db, pr_id)
         return {
             "status": "processed",
             "event_id": parsed.event_id,
