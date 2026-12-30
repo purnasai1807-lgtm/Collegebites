@@ -263,7 +263,7 @@ def test_dynamic_qr_lifecycle_pending_success_webhook_dedup_and_token(
     rej_row = clean_db_and_seed.query(CustomQRWebhookEvent).filter_by(processing_status="REJECTED_SIGNATURE").first()
     assert rej_row is not None and rej_row.signature_verified is False
 
-    # 5. Valid signed webhook confirms order, deducts inventory, issues CB-YYYYMMDD-001
+    # 5. Valid signed webhook confirms order, deducts inventory, issues CB-YYYYMMDD-0001
     good_sig = mock_qr_provider.sign_webhook_body(wh_payload)
     good_wh = client.post(
         "/api/webhooks/custom-qr",
@@ -275,7 +275,7 @@ def test_dynamic_qr_lifecycle_pending_success_webhook_dedup_and_token(
     assert wh_json["status"] == "processed"
     assert wh_json["payment_status"] == "SUCCESS"
     token_code = wh_json["pickup_token"]
-    assert token_code.startswith("CB-") and token_code.endswith("-001")
+    assert token_code.startswith("CB-") and token_code.endswith("-0001")
 
     # 6. Duplicate webhook delivery is strictly idempotent (same single pickup token)
     dup_wh = client.post(

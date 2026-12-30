@@ -200,7 +200,7 @@ def sync_qr_validity_on_order_ready(
 
 def generate_token_and_qr_for_confirmed_order(db: Session, order: Order) -> tuple[PickupToken, OrderQRCode]:
     """
-    Atomically generate a unique daily IST pickup token (CB-YYYYMMDD-NNN) and signed QR authorization
+    Atomically generate a unique daily IST pickup token (CB-YYYYMMDD-NNNN, 0001..∞, resetting every 24h at midnight IST) and signed QR authorization
     ONLY after backend payment verification has succeeded.
     Prevents duplicate tokens on retries or duplicate webhook deliveries.
     """

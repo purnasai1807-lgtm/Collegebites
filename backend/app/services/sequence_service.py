@@ -44,8 +44,10 @@ def format_receipt_number(business_date: date, sequence: int) -> str:
 
 
 def format_daily_token_id(business_date: date, token_number: int) -> str:
-    """Format a paid pickup token identifier as CB-YYYYMMDD-NNN (zero-padded 3+ digits)."""
-    return f"CB-{business_date.strftime('%Y%m%d')}-{token_number:03d}"
+    """Format a paid pickup token identifier as CB-YYYYMMDD-NNNN (0001..9999, expanding seamlessly to 10000+)."""
+    if token_number < 1:
+        raise ValueError("token_number must be >= 1")
+    return f"CB-{business_date.strftime('%Y%m%d')}-{token_number:04d}"
 
 
 def _extract_trailing_int(identifier: Optional[str]) -> int:
@@ -238,10 +240,34 @@ def _baseline_daily_token(db: Session, business_date: date) -> int:
         )
         or 0
     )
+    max_pt_seq = (
+        db.scalar(
+            select(func.coalesce(func.max(PickupToken.sequence_number), 0)).where(
+                PickupToken.service_date == business_date
+            )
+        )
+        or 0
+    )
     prefix = f"CB-{business_date.strftime('%Y%m%d')}-"
-    max_ord_tok = db.scalar(select(func.max(Order.token_id)).where(Order.token_id.like(f"{prefix}%")))
-    max_pt_tok = db.scalar(select(func.max(PickupToken.token_code)).where(PickupToken.token_code.like(f"{prefix}%")))
-    return max(int(max_ord_seq), _extract_trailing_int(max_ord_tok), _extract_trailing_int(max_pt_tok))
+    # Order by string length DESC before lex DESC so '10000' always sorts above '9999' (safe to infinity).
+    max_ord_tok = db.scalar(
+        select(Order.token_id)
+        .where(Order.token_id.like(f"{prefix}%"))
+        .order_by(func.length(Order.token_id).desc(), Order.token_id.desc())
+        .limit(1)
+    )
+    max_pt_tok = db.scalar(
+        select(PickupToken.token_code)
+        .where(PickupToken.token_code.like(f"{prefix}%"))
+        .order_by(func.length(PickupToken.token_code).desc(), PickupToken.token_code.desc())
+        .limit(1)
+    )
+    return max(
+        int(max_ord_seq),
+        int(max_pt_seq),
+        _extract_trailing_int(max_ord_tok),
+        _extract_trailing_int(max_pt_tok),
+    )
 
 
 def _next_daily_token_number(db: Session, business_date: date) -> int:
@@ -322,7 +348,7 @@ def allocate_daily_token(
     paid_at: Optional[datetime] = None,
     business_date: Optional[date] = None,
 ) -> tuple[date, int, str]:
-    """Allocate a unique daily IST pickup token: (business_date, daily_token_number, 'CB-YYYYMMDD-NNN')."""
+    """Allocate a unique daily IST pickup token: (business_date, daily_token_number, 'CB-YYYYMMDD-NNNN') from 0001 to infinity, resetting every 24h at midnight IST."""
     from app.models.payment import PickupToken
 
     bdate = business_date or get_business_date(paid_at)
