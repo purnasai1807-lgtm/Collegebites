@@ -243,7 +243,10 @@ def test_resend_cooldown_and_prior_otp_invalidation(client, brevo_configured):
     assert r2.status_code == 429
     assert "retry-after" in {k.lower() for k in r2.headers.keys()}
 
-    # Move created_at back past cooldown and re-issue
+    # Move created_at back past cooldown and clear Redis cooldown mirror, then re-issue
+    from app.core.redis_client import get_redis
+
+    get_redis().delete(f"cb:email_otp:cd:register_verify:{email}")
     db = SessionLocal()
     try:
         row = db.scalar(select(EmailOtpCode).where(EmailOtpCode.email == email))
@@ -555,3 +558,29 @@ def test_configurable_campus_ip_hourly_limit(client, brevo_configured, monkeypat
         json={"email": "campus25@campus.edu", "purpose": "register_verify"},
     )
     assert r_blocked.status_code == 429
+
+
+def test_redis_cooldown_accelerates_and_fails_open(client, brevo_configured, monkeypatch):
+    from app.core.redis_client import get_redis
+
+    email = "brevo.redis@campus.edu"
+    _clear_email_otps(email)
+    cd_key = f"cb:email_otp:cd:register_verify:{email}"
+    get_redis().delete(cd_key)
+
+    r1 = client.post("/api/v1/auth/email-otp/send", json={"email": email, "purpose": "register_verify"})
+    assert r1.status_code == 200
+    assert get_redis().ttl(cd_key) > 0
+
+    # Immediate resend blocked via Redis cooldown (429 + Retry-After)
+    r2 = client.post("/api/v1/auth/email-otp/send", json={"email": email, "purpose": "register_verify"})
+    assert r2.status_code == 429
+    assert int(r2.headers.get("retry-after", "0")) > 0
+
+    # Even if Redis raises an error, OTP check fails open cleanly to PostgreSQL
+    import app.services.email_otp_service as svc
+
+    monkeypatch.setattr(svc, "_get_redis_cooldown_ttl", lambda purpose, em: 0)
+    monkeypatch.setattr(svc, "_set_redis_cooldown", lambda purpose, em, s: None)
+    r3 = client.post("/api/v1/auth/email-otp/send", json={"email": email, "purpose": "register_verify"})
+    assert r3.status_code == 429  # Still enforced by PostgreSQL!

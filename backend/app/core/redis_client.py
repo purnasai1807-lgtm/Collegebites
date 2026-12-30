@@ -45,8 +45,8 @@ class RedisManager:
             client = redis.from_url(
                 self.url,
                 decode_responses=True,
-                socket_connect_timeout=0.4,
-                socket_timeout=0.5,
+                socket_connect_timeout=2.5,
+                socket_timeout=2.0,
                 max_connections=64,
                 health_check_interval=30,
                 retry_on_timeout=False,

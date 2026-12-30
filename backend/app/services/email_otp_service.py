@@ -24,6 +24,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.redis_client import safe_redis
 from app.core.security import hash_password, hmac_sha256_hex
 from app.integrations.email_provider import (
     configured_email_providers,
@@ -97,6 +98,19 @@ def get_email_otp_status() -> dict:
     }
 
 
+def _cooldown_redis_key(purpose: str, email: str) -> str:
+    return f"cb:email_otp:cd:{purpose}:{_normalize_email(email)}"
+
+
+def _set_redis_cooldown(purpose: str, email: str, cooldown_seconds: int) -> None:
+    safe_redis(lambda r: r.setex(_cooldown_redis_key(purpose, email), max(10, int(cooldown_seconds)), "1"))
+
+
+def _get_redis_cooldown_ttl(purpose: str, email: str) -> int:
+    ttl = safe_redis(lambda r: int(r.ttl(_cooldown_redis_key(purpose, email)) or 0), default=0)
+    return max(0, int(ttl or 0))
+
+
 def _check_cooldown_and_quotas(
     db: Session,
     *,
@@ -108,6 +122,15 @@ def _check_cooldown_and_quotas(
 ) -> int:
     """Return remaining cooldown seconds (0 if allowed). Raises 429 on cooldown/quota abuse."""
     cooldown_s = max(10, int(settings.OTP_RESEND_COOLDOWN_SECONDS or 60))
+    redis_ttl = _get_redis_cooldown_ttl(purpose, email)
+    if redis_ttl > 0:
+        if raise_on_cooldown:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Please wait {redis_ttl} seconds before requesting another verification code.",
+                headers={"Retry-After": str(redis_ttl)},
+            )
+        return redis_ttl
     latest = db.scalar(
         select(EmailOtpCode)
         .where(EmailOtpCode.email == email, EmailOtpCode.purpose == purpose)
@@ -295,6 +318,7 @@ def send_email_otp(
         details={"purpose": purpose, "provider": delivered_provider, "failover_used": delivered_provider != provider},
     )
     db.commit()
+    _set_redis_cooldown(purpose, norm_email, cooldown_seconds)
     return {
         "sent": True,
         "configured": True,
