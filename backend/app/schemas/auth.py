@@ -59,6 +59,7 @@ class PasswordResetConfirmRequest(BaseModel):
 class EmailOtpStatusResponse(BaseModel):
     configured: bool
     provider: Optional[str] = None
+    backup_providers_count: int = 0
     expiry_minutes: int
     max_attempts: int
     resend_cooldown_seconds: int

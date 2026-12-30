@@ -174,29 +174,47 @@ def render_security_notification_template(title: str, message: str, detail_lines
     )
 
 
-def resolve_email_provider() -> Optional[str]:
-    """Return the active configured transactional email provider (`brevo` | `smtp` | `resend` | `sendgrid`) or None."""
-    explicit = (settings.EMAIL_PROVIDER or "").strip().lower()
-    if explicit:
-        if explicit == "brevo":
-            return "brevo" if (settings.BREVO_API_KEY.strip() and settings.effective_brevo_sender_email) else None
-        if explicit == "resend":
-            return "resend" if settings.RESEND_API_KEY.strip() else None
-        if explicit == "sendgrid":
-            return "sendgrid" if settings.SENDGRID_API_KEY.strip() else None
-        if explicit == "smtp":
-            return "smtp" if (settings.SMTP_HOST or "").strip() else None
-        return None
+def _is_provider_configured(name: str) -> bool:
+    if name == "brevo":
+        return bool(settings.BREVO_API_KEY.strip() and settings.effective_brevo_sender_email)
+    if name == "resend":
+        return bool(settings.RESEND_API_KEY.strip())
+    if name == "sendgrid":
+        return bool(settings.SENDGRID_API_KEY.strip())
+    if name == "smtp":
+        return bool((settings.SMTP_HOST or "").strip())
+    return False
 
-    if settings.BREVO_API_KEY.strip() and settings.effective_brevo_sender_email:
-        return "brevo"
-    if settings.RESEND_API_KEY.strip():
-        return "resend"
-    if settings.SENDGRID_API_KEY.strip():
-        return "sendgrid"
-    if (settings.SMTP_HOST or "").strip():
-        return "smtp"
-    return None
+
+def configured_email_providers() -> list[str]:
+    """Return ordered list of configured email providers for dispatch & failover."""
+    explicit = (settings.EMAIL_PROVIDER or "").strip().lower()
+    if explicit == "none":
+        return []
+    default_order = ("brevo", "resend", "sendgrid", "smtp")
+    providers: list[str] = []
+    if explicit:
+        if _is_provider_configured(explicit):
+            providers.append(explicit)
+        if not settings.EMAIL_FAILOVER_ENABLED:
+            return providers
+    for candidate in default_order:
+        if candidate not in providers and _is_provider_configured(candidate):
+            providers.append(candidate)
+    return providers
+
+
+def resolve_email_provider() -> Optional[str]:
+    """Return the active primary configured transactional email provider or None."""
+    providers = configured_email_providers()
+    return providers[0] if providers else None
+
+
+def _looks_like_quota_error(status_code: int, body_text: str) -> bool:
+    if status_code in (402, 429):
+        return True
+    low = (body_text or "").lower()
+    return any(tok in low for tok in ("quota", "credit", "not enough", "daily limit", "rate limit", "limit exceeded"))
 
 
 def _dispatch_via_brevo(
@@ -230,6 +248,14 @@ def _dispatch_via_brevo(
         )
         if 200 <= resp.status_code < 300:
             return True, "brevo"
+        body_snippet = ""
+        try:
+            body_snippet = str(getattr(resp, "text", "") or "")[:240]
+        except Exception:
+            pass
+        if _looks_like_quota_error(resp.status_code, body_snippet):
+            logger.warning("Brevo email quota/rate limit reached (status=%s, subject=%s)", resp.status_code, subject)
+            return False, "brevo_quota_exceeded"
         logger.error("Brevo email delivery rejected (status=%s, subject=%s)", resp.status_code, subject)
         return False, f"brevo_http_{resp.status_code}"
     except httpx.TimeoutException:
@@ -321,8 +347,18 @@ def _dispatch_via_resend(
             },
             timeout=12.0,
         )
-        resp.raise_for_status()
-        return True, "resend"
+        if 200 <= resp.status_code < 300:
+            return True, "resend"
+        body_snippet = ""
+        try:
+            body_snippet = str(getattr(resp, "text", "") or "")[:240]
+        except Exception:
+            pass
+        if _looks_like_quota_error(resp.status_code, body_snippet):
+            logger.warning("Resend email quota/rate limit reached (status=%s, subject=%s)", resp.status_code, subject)
+            return False, "resend_quota_exceeded"
+        logger.error("Resend email delivery rejected (status=%s, subject=%s)", resp.status_code, subject)
+        return False, f"resend_http_{resp.status_code}"
     except httpx.HTTPError as exc:
         logger.error("Resend email delivery failed (subject=%s): %s", subject, type(exc).__name__)
         return False, f"resend_error:{type(exc).__name__}"
@@ -353,8 +389,18 @@ def _dispatch_via_sendgrid(
             },
             timeout=12.0,
         )
-        resp.raise_for_status()
-        return True, "sendgrid"
+        if 200 <= resp.status_code < 300:
+            return True, "sendgrid"
+        body_snippet = ""
+        try:
+            body_snippet = str(getattr(resp, "text", "") or "")[:240]
+        except Exception:
+            pass
+        if _looks_like_quota_error(resp.status_code, body_snippet):
+            logger.warning("SendGrid email quota/rate limit reached (status=%s, subject=%s)", resp.status_code, subject)
+            return False, "sendgrid_quota_exceeded"
+        logger.error("SendGrid email delivery rejected (status=%s, subject=%s)", resp.status_code, subject)
+        return False, f"sendgrid_http_{resp.status_code}"
     except httpx.HTTPError as exc:
         logger.error("SendGrid email delivery failed (subject=%s): %s", subject, type(exc).__name__)
         return False, f"sendgrid_error:{type(exc).__name__}"
@@ -394,6 +440,25 @@ def send_security_notification_email(
     return send_email(to_email, subject, text_body, html_body=html_body)
 
 
+def _dispatch_single_provider(
+    provider: str,
+    to_email: str,
+    subject: str,
+    body_text: str,
+    *,
+    html_body: Optional[str] = None,
+) -> tuple[bool, str]:
+    if provider == "brevo":
+        return _dispatch_via_brevo(to_email, subject, body_text, html_body=html_body)
+    if provider == "resend":
+        return _dispatch_via_resend(to_email, subject, body_text, html_body=html_body)
+    if provider == "sendgrid":
+        return _dispatch_via_sendgrid(to_email, subject, body_text, html_body=html_body)
+    if provider == "smtp":
+        return _dispatch_via_smtp(to_email, subject, body_text, html_body=html_body)
+    return False, f"unknown_provider:{provider}"
+
+
 def send_email(
     to_email: str,
     subject: str,
@@ -401,24 +466,28 @@ def send_email(
     *,
     html_body: Optional[str] = None,
 ) -> tuple[bool, str]:
-    """Send transactional emails via configured provider (`brevo` | `resend` | `sendgrid` | `smtp`)."""
+    """Send transactional emails with automatic multi-provider failover (`brevo -> resend -> sendgrid -> smtp`)."""
     if not to_email:
         return False, "missing_recipient"
-    provider = resolve_email_provider()
-    if provider == "brevo":
-        ok, detail = _dispatch_via_brevo(to_email, subject, body_text, html_body=html_body)
-        return (True, "sent") if ok else (False, detail)
-    if provider == "resend":
-        ok, detail = _dispatch_via_resend(to_email, subject, body_text, html_body=html_body)
-        return (True, "sent") if ok else (False, detail)
-    if provider == "sendgrid":
-        ok, detail = _dispatch_via_sendgrid(to_email, subject, body_text, html_body=html_body)
-        return (True, "sent") if ok else (False, detail)
-    if provider == "smtp":
-        ok, detail = _dispatch_via_smtp(to_email, subject, body_text, html_body=html_body)
-        return (True, "sent") if ok else (False, detail)
-
-    if settings.is_production:
-        logger.error("No email provider configured in production; cannot deliver email (%s)", subject)
+    providers = configured_email_providers()
+    if not providers:
+        if settings.is_production:
+            logger.error("No email provider configured in production; cannot deliver email (%s)", subject)
         return False, "email_provider_not_configured"
-    return False, "email_provider_not_configured"
+
+    last_detail = "email_delivery_failed"
+    for idx, provider in enumerate(providers):
+        ok, detail = _dispatch_single_provider(provider, to_email, subject, body_text, html_body=html_body)
+        if ok:
+            if idx > 0:
+                logger.info("Email delivered via failover provider=%s (subject=%s)", provider, subject)
+            return True, provider
+        last_detail = detail
+        if idx + 1 < len(providers):
+            logger.warning(
+                "Email provider=%s failed (%s); failing over to next configured provider=%s",
+                provider,
+                detail,
+                providers[idx + 1],
+            )
+    return False, last_detail

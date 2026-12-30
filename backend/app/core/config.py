@@ -116,6 +116,7 @@ class Settings(BaseSettings):
     CUSTOM_QR_ALLOW_MOCK: bool = False
 
     EMAIL_PROVIDER: str = ""
+    EMAIL_FAILOVER_ENABLED: bool = True
     BREVO_API_KEY: str = ""
     BREVO_SENDER_EMAIL: str = ""
     BREVO_SENDER_NAME: str = "CollegeBites"
@@ -123,6 +124,8 @@ class Settings(BaseSettings):
     OTP_EXPIRY_MINUTES: int = 5
     OTP_MAX_ATTEMPTS: int = 5
     OTP_RESEND_COOLDOWN_SECONDS: int = 60
+    OTP_MAX_PER_EMAIL_PER_HOUR: int = 6
+    OTP_MAX_PER_IP_PER_HOUR: int = 150
     SMTP_HOST: str = ""
     SMTP_PORT: int = 587
     SMTP_USER: str = ""

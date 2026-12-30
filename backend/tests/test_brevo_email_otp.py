@@ -448,3 +448,110 @@ def test_brevo_api_key_redacted_in_logs():
     assert scrubbed["brevo_api_key"] == "[REDACTED]"
     assert scrubbed["otp_code"] == "[REDACTED]"
     assert scrubbed["purpose"] == "login"
+
+
+def test_automatic_failover_brevo_quota_to_resend(client, brevo_configured, monkeypatch):
+    monkeypatch.setattr(settings, "EMAIL_PROVIDER", "")
+    monkeypatch.setattr(settings, "EMAIL_FAILOVER_ENABLED", True)
+    monkeypatch.setattr(settings, "RESEND_API_KEY", "re_test_backup_key_123456")
+
+    status_res = client.get("/api/v1/auth/email-otp/status")
+    assert status_res.status_code == 200
+    assert status_res.json()["provider"] == "brevo"
+    assert status_res.json()["backup_providers_count"] == 1
+
+    calls: list[str] = []
+
+    def _failover_post(url: str, *, headers=None, json=None, timeout=None):
+        calls.append(url)
+        resp = MagicMock()
+        if "api.brevo.com" in url:
+            resp.status_code = 429
+            resp.text = '{"message":"daily credit limit exceeded"}'
+        else:
+            resp.status_code = 200
+            resp.text = '{"id":"re_msg_123"}'
+        return resp
+
+    monkeypatch.setattr(httpx, "post", _failover_post)
+    email = "brevo.failover@campus.edu"
+    _clear_email_otps(email)
+    r = client.post("/api/v1/auth/email-otp/send", json={"email": email, "purpose": "register_verify"})
+    assert r.status_code == 200
+    assert r.json()["sent"] is True
+    assert any("api.brevo.com" in u for u in calls)
+    assert any("api.resend.com" in u for u in calls)
+
+    from app.models import AuditLog
+
+    db = SessionLocal()
+    try:
+        log = db.scalar(
+            select(AuditLog).where(AuditLog.action == "email_otp.sent").order_by(AuditLog.created_at.desc()).limit(1)
+        )
+        assert log is not None
+        assert log.details["provider"] == "resend"
+        assert log.details["failover_used"] is True
+    finally:
+        db.close()
+
+
+def test_all_providers_quota_exhausted_returns_503_guidance(client, brevo_configured, monkeypatch):
+    monkeypatch.setattr(settings, "EMAIL_PROVIDER", "brevo")
+    monkeypatch.setattr(settings, "EMAIL_FAILOVER_ENABLED", False)
+
+    def _quota_post(url: str, *, headers=None, json=None, timeout=None):
+        resp = MagicMock()
+        resp.status_code = 429
+        resp.text = '{"message":"Not enough credits"}'
+        return resp
+
+    monkeypatch.setattr(httpx, "post", _quota_post)
+    email = "brevo.quota@campus.edu"
+    _clear_email_otps(email)
+
+    r_reg = client.post("/api/v1/auth/email-otp/send", json={"email": email, "purpose": "register_verify"})
+    assert r_reg.status_code == 503
+    assert "without otp" in r_reg.json()["detail"].lower()
+
+    # Register user and verify password_reset 503 guidance mentions Canteen Admin
+    client.post("/api/v1/auth/register", json={"full_name": "Quota User", "email": email, "password": "Password@123"})
+    r_rst = client.post("/api/v1/auth/email-otp/send", json={"email": email, "purpose": "password_reset"})
+    assert r_rst.status_code == 503
+    assert "canteen admin" in r_rst.json()["detail"].lower()
+
+
+def test_configurable_campus_ip_hourly_limit(client, brevo_configured, monkeypatch):
+    monkeypatch.setattr(settings, "OTP_MAX_PER_IP_PER_HOUR", 25)
+    db = SessionLocal()
+    try:
+        for i in range(24):
+            db.add(
+                EmailOtpCode(
+                    email=f"campus{i}@campus.edu",
+                    purpose="register_verify",
+                    otp_hash=_hash_otp(f"campus{i}@campus.edu", "register_verify", "123456"),
+                    ip_address="testclient",
+                    created_at=datetime.now(timezone.utc) - timedelta(minutes=5),
+                    expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+                    attempts=0,
+                    max_attempts=5,
+                )
+            )
+        db.commit()
+    finally:
+        db.close()
+
+    # 25th request from shared campus IP still allowed (previously blocked at 20!)
+    r_ok = client.post(
+        "/api/v1/auth/email-otp/send",
+        json={"email": "campus24@campus.edu", "purpose": "register_verify"},
+    )
+    assert r_ok.status_code == 200
+
+    # 26th request hits configured cap of 25
+    r_blocked = client.post(
+        "/api/v1/auth/email-otp/send",
+        json={"email": "campus25@campus.edu", "purpose": "register_verify"},
+    )
+    assert r_blocked.status_code == 429

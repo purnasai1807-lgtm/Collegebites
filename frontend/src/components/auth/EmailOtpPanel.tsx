@@ -6,6 +6,7 @@ import { Badge, Button, Input, useToast } from "../ui/Primitives";
 export interface EmailOtpStatus {
   configured: boolean;
   provider: string | null;
+  backup_providers_count?: number;
   expiry_minutes: number;
   max_attempts: number;
   resend_cooldown_seconds: number;
@@ -216,7 +217,9 @@ export const RegisterEmailOtpBox: React.FC<RegisterEmailOtpBoxProps> = ({
         <div
           className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium ${
             feedback.kind === "error"
-              ? "bg-red-50 text-red-700 border border-red-200"
+              ? /limit reached/i.test(feedback.text)
+                ? "bg-amber-50 text-amber-900 border border-amber-200"
+                : "bg-red-50 text-red-700 border border-red-200"
               : feedback.kind === "success"
                 ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
                 : "bg-white text-slate-700 border border-slate-200"
@@ -468,7 +471,9 @@ export const PasswordResetOtpPanel: React.FC<PasswordResetOtpPanelProps> = ({
         <div
           className={`rounded-lg px-2.5 py-1.5 text-[11px] font-medium ${
             feedback.kind === "error"
-              ? "bg-red-50 text-red-700 border border-red-200"
+              ? /limit reached/i.test(feedback.text)
+                ? "bg-amber-50 text-amber-900 border border-amber-200"
+                : "bg-red-50 text-red-700 border border-red-200"
               : feedback.kind === "success"
                 ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
                 : "bg-white text-slate-700 border border-slate-200"

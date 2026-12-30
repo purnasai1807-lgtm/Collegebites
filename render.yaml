@@ -63,3 +63,11 @@ services:
         value: "5"
       - key: OTP_MAX_ATTEMPTS
         value: "5"
+      - key: OTP_RESEND_COOLDOWN_SECONDS
+        value: "60"
+      - key: OTP_MAX_PER_EMAIL_PER_HOUR
+        value: "6"
+      - key: OTP_MAX_PER_IP_PER_HOUR
+        value: "150"
+      - key: EMAIL_FAILOVER_ENABLED
+        value: "true"

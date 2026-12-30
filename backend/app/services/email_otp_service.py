@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.security import hash_password, hmac_sha256_hex
 from app.integrations.email_provider import (
+    configured_email_providers,
     resolve_email_provider,
     send_password_reset_otp_email,
     send_security_notification_email,
@@ -37,9 +38,15 @@ from app.services.audit_service import record_audit_log
 logger = logging.getLogger("collegebites.email_otp")
 
 VALID_PURPOSES = frozenset({"register_verify", "password_reset"})
-_MAX_SEND_PER_EMAIL_PER_HOUR = 6
-_MAX_SEND_PER_IP_PER_HOUR = 20
 _VERIFICATION_TOKEN_EXPIRY_MINUTES = 15
+
+
+def _max_per_email_per_hour() -> int:
+    return max(1, int(settings.OTP_MAX_PER_EMAIL_PER_HOUR or 6))
+
+
+def _max_per_ip_per_hour() -> int:
+    return max(10, int(settings.OTP_MAX_PER_IP_PER_HOUR or 150))
 
 
 def _utcnow() -> datetime:
@@ -79,10 +86,11 @@ def _generate_six_digit_otp() -> str:
 
 
 def get_email_otp_status() -> dict:
-    provider = resolve_email_provider()
+    providers = configured_email_providers()
     return {
-        "configured": bool(provider),
-        "provider": provider,
+        "configured": bool(providers),
+        "provider": providers[0] if providers else None,
+        "backup_providers_count": max(0, len(providers) - 1),
         "expiry_minutes": max(1, int(settings.OTP_EXPIRY_MINUTES or 5)),
         "max_attempts": max(1, int(settings.OTP_MAX_ATTEMPTS or 5)),
         "resend_cooldown_seconds": max(10, int(settings.OTP_RESEND_COOLDOWN_SECONDS or 60)),
@@ -128,7 +136,7 @@ def _check_cooldown_and_quotas(
         )
         or 0
     )
-    if email_cnt >= _MAX_SEND_PER_EMAIL_PER_HOUR:
+    if email_cnt >= _max_per_email_per_hour():
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many verification codes requested for this email. Please try again later.",
@@ -143,7 +151,7 @@ def _check_cooldown_and_quotas(
             )
             or 0
         )
-        if ip_cnt >= _MAX_SEND_PER_IP_PER_HOUR:
+        if ip_cnt >= _max_per_ip_per_hour():
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Too many verification requests from this network. Please try again later.",
@@ -192,7 +200,7 @@ def send_email_otp(
             )
             or 0
         )
-        if ip_cnt >= _MAX_SEND_PER_IP_PER_HOUR:
+        if ip_cnt >= _max_per_ip_per_hour():
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail="Too many verification requests from this network. Please try again later.",
@@ -253,9 +261,10 @@ def send_email_otp(
 
     if not delivered:
         rec.invalidated_at = now
+        is_quota = "quota_exceeded" in (detail or "")
         record_audit_log(
             db,
-            action="email_otp.delivery_failed",
+            action="email_otp.quota_exceeded" if is_quota else "email_otp.delivery_failed",
             entity_type="email_otp",
             entity_id=str(rec.id),
             actor_user_id=user.id if user else None,
@@ -263,11 +272,19 @@ def send_email_otp(
             details={"purpose": purpose, "provider": provider, "reason": detail},
         )
         db.commit()
+        if is_quota:
+            msg = (
+                "Daily email verification limit reached. You can still create your account now without OTP and verify your email later."
+                if purpose == "register_verify"
+                else "Daily email sending limit reached. Please try again later or ask your Canteen Admin to reset your password."
+            )
+            raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=msg)
         raise HTTPException(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail="Unable to deliver verification email right now. Please try again shortly.",
         )
 
+    delivered_provider = detail if detail in ("brevo", "resend", "sendgrid", "smtp") else provider
     record_audit_log(
         db,
         action="email_otp.sent",
@@ -275,7 +292,7 @@ def send_email_otp(
         entity_id=str(rec.id),
         actor_user_id=user.id if user else None,
         ip_address=ip_address,
-        details={"purpose": purpose, "provider": provider},
+        details={"purpose": purpose, "provider": delivered_provider, "failover_used": delivered_provider != provider},
     )
     db.commit()
     return {
