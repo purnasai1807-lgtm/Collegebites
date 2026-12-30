@@ -1201,20 +1201,26 @@ def list_canteen_inventory(
 
     # Map ingredient_id -> linked food items (from recipes) in a single query
     recipe_rows = db.execute(
-        select(RecipeIngredient.ingredient_id, FoodItem)
+        select(
+            RecipeIngredient.ingredient_id,
+            FoodItem.id,
+            FoodItem.name,
+            FoodItem.base_price,
+            FoodItem.is_available,
+        )
         .join(Recipe, Recipe.id == RecipeIngredient.recipe_id)
         .join(FoodItem, FoodItem.id == Recipe.food_item_id)
         .where(FoodItem.canteen_id == canteen_id)
     ).all()
     linked_dishes_map: dict[UUID, list[dict]] = {}
-    for ing_id, fi in recipe_rows:
+    for ing_id, fi_id, fi_name, fi_base_price, fi_is_available in recipe_rows:
         linked_dishes_map.setdefault(ing_id, [])
-        if all(d["id"] != str(fi.id) for d in linked_dishes_map[ing_id]):
+        if all(d["id"] != str(fi_id) for d in linked_dishes_map[ing_id]):
             linked_dishes_map[ing_id].append({
-                "id": str(fi.id),
-                "name": fi.name,
-                "base_price": str(fi.base_price),
-                "is_available": fi.is_available,
+                "id": str(fi_id),
+                "name": fi_name,
+                "base_price": str(fi_base_price),
+                "is_available": fi_is_available,
             })
 
     today = today_college()

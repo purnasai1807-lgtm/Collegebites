@@ -91,7 +91,12 @@ export const InventoryPage: React.FC = () => {
     refetchIntervalInBackground: false,
   });
 
-  const { data: items = [], refetch: refetchItems } = useQuery<any[]>({
+  const {
+    data: items = [],
+    refetch: refetchItems,
+    isError: itemsError,
+    error: itemsQueryError,
+  } = useQuery<any[]>({
     queryKey: ["inv-items", activeId, debouncedSearch, catFilter, stockFilter, showArchived],
     enabled: Boolean(
       activeId &&
@@ -672,7 +677,13 @@ export const InventoryPage: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {items.length === 0 ? (
+                  {itemsError ? (
+                    <tr>
+                      <td colSpan={6} className="p-6 text-center text-red-700 font-semibold">
+                        Failed to load inventory items: {getApiError(itemsQueryError, "Server error")}
+                      </td>
+                    </tr>
+                  ) : items.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="p-6 text-center text-slate-500">
                         No inventory records available matching your filters.

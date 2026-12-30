@@ -74,10 +74,7 @@ async def lifespan(_app: FastAPI):
 
         def _run_startup_sync_and_recovery() -> None:
             try:
-                if is_render:
-                    verify_production_schema(engine)
-                else:
-                    ensure_production_schema(engine)
+                ensure_production_schema(engine)
             except Exception as exc:
                 perf_logger.warning("Startup schema check/sync failed: %s", exc)
             try:
