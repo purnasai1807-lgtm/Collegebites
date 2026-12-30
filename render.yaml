@@ -18,7 +18,7 @@ services:
       - key: RAZORPAY_TEST_MODE
         value: "false"
       - key: REDIS_URL
-        sync: false
+        value: memory://
       - key: UVICORN_WORKERS
         value: "1"
       - key: DB_POOL_SIZE
