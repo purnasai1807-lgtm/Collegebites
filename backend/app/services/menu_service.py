@@ -201,7 +201,9 @@ def serialize_food_item(
     cat_active = bool(category.is_active) if category else True
     pending_restore = bool(getattr(item, "pending_restore_approval", False))
     avail_portions = getattr(item, "available_portions", None)
-    portions_ok = avail_portions is None or avail_portions > 0
+    reserved_qty = int(getattr(item, "reserved_quantity", 0) or 0)
+    avail_stock = None if avail_portions is None else max(0, int(avail_portions) - reserved_qty)
+    portions_ok = avail_stock is None or avail_stock > 0
     avail_to_order = bool(
         item.is_active
         and cat_active
@@ -250,6 +252,8 @@ def serialize_food_item(
         is_available=item.is_available,
         is_active=item.is_active,
         available_portions=avail_portions,
+        reserved_quantity=reserved_qty,
+        available_stock=avail_stock,
         insufficient_ingredients=item.insufficient_ingredients,
         pending_restore_approval=pending_restore,
         category_is_active=cat_active,
@@ -550,6 +554,12 @@ def update_food_item(db: Session, item_id: UUID, payload: FoodItemUpdate, actor_
         updates["tax_rate_percent"] = Decimal("0.00")
     prev_portions = item.available_portions
     next_portions = updates["available_portions"] if "available_portions" in updates else prev_portions
+    cur_reserved = int(getattr(item, "reserved_quantity", 0) or 0)
+    if "available_portions" in updates and next_portions is not None and int(next_portions) < cur_reserved:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Cannot set stock ({next_portions}) below currently reserved quantity ({cur_reserved}).",
+        )
     if updates.get("is_available") is True and next_portions == 0:
         raise HTTPException(
             status_code=400,
@@ -557,6 +567,28 @@ def update_food_item(db: Session, item_id: UUID, payload: FoodItemUpdate, actor_
         )
     for k, v in updates.items():
         setattr(item, k, v)
+    if "available_portions" in updates and next_portions != prev_portions:
+        from app.models.stock_reservation import InventoryTransaction
+
+        delta_val = (
+            int(next_portions) - int(prev_portions)
+            if (next_portions is not None and prev_portions is not None)
+            else 0
+        )
+        db.add(
+            InventoryTransaction(
+                canteen_id=item.canteen_id,
+                food_item_id=item.id,
+                transaction_type="ADJUST",
+                quantity_delta=delta_val,
+                stock_before=prev_portions,
+                stock_after=next_portions,
+                reserved_before=cur_reserved,
+                reserved_after=cur_reserved,
+                actor_user_id=actor_user_id,
+                notes="Menu item portions updated",
+            )
+        )
     if "available_portions" in updates:
         if next_portions == 0:
             item.is_available = False

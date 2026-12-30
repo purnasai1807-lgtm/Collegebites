@@ -216,6 +216,8 @@ class FoodItemOut(ORMModel):
     is_available: bool
     is_active: bool
     available_portions: Optional[int] = None
+    reserved_quantity: int = 0
+    available_stock: Optional[int] = None
     insufficient_ingredients: bool
     pending_restore_approval: bool = False
     category_is_active: bool = True

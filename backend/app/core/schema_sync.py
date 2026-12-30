@@ -170,7 +170,16 @@ def _schema_needs_sync(insp) -> bool:
             return True
     if insp.has_table("food_items"):
         fi_cols = {c["name"] for c in insp.get_columns("food_items")}
-        if "available_portions" not in fi_cols:
+        if "available_portions" not in fi_cols or "reserved_quantity" not in fi_cols:
+            return True
+    for sr_tbl in (
+        "stock_reservations",
+        "reservation_items",
+        "refund_transactions",
+        "order_payment_events",
+        "inventory_transactions",
+    ):
+        if not insp.has_table(sr_tbl):
             return True
     if insp.has_table("orders"):
         o_cols = {c["name"] for c in insp.get_columns("orders")}
@@ -279,6 +288,20 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
     WalletTransaction.__table__.create(bind=target_engine, checkfirst=True)
     WalletTopup.__table__.create(bind=target_engine, checkfirst=True)
     PendingRefund.__table__.create(bind=target_engine, checkfirst=True)
+
+    from app.models.stock_reservation import (
+        InventoryTransaction,
+        OrderPaymentEvent,
+        RefundTransaction,
+        ReservationItem,
+        StockReservation,
+    )
+
+    StockReservation.__table__.create(bind=target_engine, checkfirst=True)
+    ReservationItem.__table__.create(bind=target_engine, checkfirst=True)
+    RefundTransaction.__table__.create(bind=target_engine, checkfirst=True)
+    OrderPaymentEvent.__table__.create(bind=target_engine, checkfirst=True)
+    InventoryTransaction.__table__.create(bind=target_engine, checkfirst=True)
 
     with target_engine.begin() as conn:
         if dialect == "postgresql":
@@ -668,6 +691,36 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
                     )
                 else:
                     conn.execute(text("ALTER TABLE food_items ADD COLUMN available_portions INTEGER"))
+            if "reserved_quantity" not in fi_cols:
+                if dialect == "postgresql":
+                    conn.execute(
+                        text("ALTER TABLE food_items ADD COLUMN IF NOT EXISTS reserved_quantity INTEGER NOT NULL DEFAULT 0")
+                    )
+                    conn.execute(
+                        text(
+                            """
+                            DO $$
+                            BEGIN
+                                IF NOT EXISTS (
+                                    SELECT 1 FROM pg_constraint WHERE conname = 'ck_food_items_reserved_nonneg'
+                                ) THEN
+                                    ALTER TABLE food_items
+                                    ADD CONSTRAINT ck_food_items_reserved_nonneg
+                                    CHECK (reserved_quantity >= 0);
+                                END IF;
+                                IF NOT EXISTS (
+                                    SELECT 1 FROM pg_constraint WHERE conname = 'ck_food_items_reserved_le_portions'
+                                ) THEN
+                                    ALTER TABLE food_items
+                                    ADD CONSTRAINT ck_food_items_reserved_le_portions
+                                    CHECK (available_portions IS NULL OR reserved_quantity <= available_portions);
+                                END IF;
+                            END $$;
+                            """
+                        )
+                    )
+                else:
+                    conn.execute(text("ALTER TABLE food_items ADD COLUMN reserved_quantity INTEGER NOT NULL DEFAULT 0"))
         if insp.has_table("orders"):
             o_cols = {c["name"] for c in insp.get_columns("orders")}
             bool_false = "FALSE" if dialect == "postgresql" else "0"

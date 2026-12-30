@@ -156,6 +156,8 @@ export interface FoodItem {
   is_available: boolean;
   is_active: boolean;
   available_portions?: number | null;
+  reserved_quantity?: number;
+  available_stock?: number | null;
   insufficient_ingredients: boolean;
   pending_restore_approval?: boolean;
   category_is_active?: boolean;
@@ -269,10 +271,17 @@ export interface Order {
   guest_access_token?: string | null;
   razorpay_order_id?: string | null;
   razorpay_key_id?: string | null;
+  reservation_code?: string | null;
+  reservation_status?: string | null;
+  reservation_expires_at?: string | null;
   cancellation_policy_text?: string | null;
   failure_reason?: string | null;
   refund_status?: string | null;
   refund_message?: string | null;
+  refund_reference?: string | null;
+  refund_amount?: string | null;
+  refund_reason?: string | null;
+  provider_refund_id?: string | null;
   created_at: string;
   confirmed_at?: string | null;
   ready_at?: string | null;

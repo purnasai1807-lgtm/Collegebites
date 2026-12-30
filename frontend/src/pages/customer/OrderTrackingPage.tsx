@@ -546,7 +546,10 @@ export const OrderTrackingPage: React.FC = () => {
       ? "QUEUED"
       : "PAYMENT_PENDING");
   const currentStepIdx = Math.max(0, LIFECYCLE_STEPS.findIndex((s) => s.key === currentStage));
-  const isTerminalFail = ["CANCELLED", "REJECTED", "PAYMENT_FAILED"].includes(order.status);
+  const isRefundFlow =
+    order.status === "PAYMENT_EXCEPTION" ||
+    Boolean(order.refund_status && order.refund_status !== "NOT_REQUIRED");
+  const isTerminalFail = ["CANCELLED", "REJECTED", "PAYMENT_FAILED", "PAYMENT_EXCEPTION"].includes(order.status);
 
   const handleReorderOrder = async () => {
     setBusy(true);
@@ -666,11 +669,11 @@ export const OrderTrackingPage: React.FC = () => {
             </div>
           </div>
 
-          {(order.token_id || order.pickup_token_code) && (
+          {!isRefundFlow && (order.token_id || order.pickup_token_code) && (
             <div className="flex items-center gap-3">
               <div className="rounded-2xl bg-[#380106] px-6 py-3 text-center text-white">
                 <div className="text-[10px] font-bold uppercase tracking-widest text-[#fdedce]">
-                  {order.payment_status === "CONFIRMED" ? "Your Order Is Confirmed • Pickup Token" : "Pickup Token"}
+                  {order.payment_status === "CONFIRMED" ? "Payment successful! Your order is confirmed." : "Pickup Token"}
                 </div>
                 <div className="text-3xl sm:text-4xl font-black tracking-wider font-mono">
                   {order.token_id || order.pickup_token_code}
@@ -779,15 +782,57 @@ export const OrderTrackingPage: React.FC = () => {
               </div>
             )}
           </div>
+        ) : isRefundFlow ? (
+          <div className="mt-5 rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-950 space-y-2">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="h-6 w-6 shrink-0 text-amber-600 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-extrabold">
+                  {order.refund_message || "Your payment was received, but the item is no longer available. A refund has been initiated."}
+                </div>
+                <div className="flex flex-wrap gap-2 text-xs">
+                  <Badge tone={order.refund_status === "REFUNDED" || order.refund_status === "COMPLETED" ? "green" : order.refund_status === "REFUND_FAILED" ? "red" : "amber"}>
+                    Refund Status: {order.refund_status || "REFUND_PENDING"}
+                  </Badge>
+                  {order.refund_reference && (
+                    <Badge tone="slate">Ref: {order.refund_reference}</Badge>
+                  )}
+                  {order.provider_refund_id && (
+                    <Badge tone="slate">Gateway ID: {order.provider_refund_id}</Badge>
+                  )}
+                  {order.refund_amount && (
+                    <Badge tone="blue">Amount: ₹{order.refund_amount}</Badge>
+                  )}
+                </div>
+                {order.refund_reason && (
+                  <p className="text-xs text-amber-900/80">{order.refund_reason}</p>
+                )}
+                <p className="text-xs text-amber-900/80">
+                  No pickup token was generated for this order. Your refund is tracked automatically until confirmed.
+                </p>
+              </div>
+            </div>
+          </div>
         ) : (
           <div className="mt-5 flex items-center gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-900">
             <XCircle className="h-6 w-6 shrink-0 text-red-600" />
             <div>
               <strong>Order {order.status}:</strong>{" "}
-              {order.payment_status === "CONFIRMED"
+              {order.status === "PAYMENT_FAILED"
+                ? "Payment unsuccessful. Your reservation will be released after payment status verification."
+                : order.payment_status === "CONFIRMED"
                 ? "Payment record retained. Contact the college finance office for any exceptional adjustment."
                 : "No confirmed payment was recorded."}
             </div>
+          </div>
+        )}
+
+        {order.status === "PAYMENT_PENDING" && order.reservation_expires_at && (
+          <div className="mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-semibold text-amber-950">
+            Your items are reserved. Complete payment within 5 minutes.{" "}
+            <span className="font-mono text-amber-800">
+              (Reserved until {new Date(order.reservation_expires_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})
+            </span>
           </div>
         )}
 

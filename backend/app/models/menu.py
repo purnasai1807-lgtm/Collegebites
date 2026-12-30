@@ -47,6 +47,11 @@ class FoodItem(Base, UUIDPrimaryKeyMixin, TimestampMixin):
             "available_portions IS NULL OR available_portions >= 0",
             name="ck_food_items_available_portions_non_negative",
         ),
+        CheckConstraint("reserved_quantity >= 0", name="ck_food_items_reserved_nonneg"),
+        CheckConstraint(
+            "available_portions IS NULL OR reserved_quantity <= available_portions",
+            name="ck_food_items_reserved_le_portions",
+        ),
     )
 
     canteen_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("canteens.id", ondelete="CASCADE"), nullable=False, index=True)
@@ -81,12 +86,27 @@ class FoodItem(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     is_available: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     available_portions: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    reserved_quantity: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
     insufficient_ingredients: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     pending_restore_approval: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     available_from_time: Mapped[Optional[time]] = mapped_column(Time)
     available_until_time: Mapped[Optional[time]] = mapped_column(Time)
     valid_from: Mapped[Optional[date]] = mapped_column(Date)
     valid_until: Mapped[Optional[date]] = mapped_column(Date)
+
+    @property
+    def available_stock(self) -> Optional[int]:
+        if self.available_portions is None:
+            return None
+        return max(0, int(self.available_portions) - int(self.reserved_quantity or 0))
+
+    @property
+    def stock_quantity(self) -> Optional[int]:
+        return self.available_portions
+
+    @stock_quantity.setter
+    def stock_quantity(self, value: Optional[int]) -> None:
+        self.available_portions = value
 
     category: Mapped["FoodCategory"] = relationship(back_populates="items")
     images: Mapped[list["FoodImage"]] = relationship(back_populates="food_item", cascade="all, delete-orphan")

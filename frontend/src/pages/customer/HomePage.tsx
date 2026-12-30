@@ -536,7 +536,7 @@ export const HomePage: React.FC = () => {
         <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {items.map((item) => {
             const outOfSchedule = item.is_schedule_active_now === false;
-            const portions = item.available_portions;
+            const portions = item.available_stock ?? item.available_portions;
             const portionSoldOut = portions !== null && portions !== undefined && portions <= 0;
             const lowPortions = portions !== null && portions !== undefined && portions > 0 && portions <= 5;
             const alreadyInCart = cartQtyByFoodId.get(item.id) || 0;

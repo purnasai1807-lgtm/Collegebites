@@ -178,6 +178,13 @@ from app.models.campus_ops import (
     SimulationScenario,
     VoiceAssistantSession,
 )
+from app.models.stock_reservation import (
+    InventoryTransaction,
+    OrderPaymentEvent,
+    RefundTransaction,
+    ReservationItem,
+    StockReservation,
+)
 from app.models.system import (
     ActivityLog,
     AuditLog,
@@ -357,4 +364,9 @@ __all__ = [
     "AutomationEvent",
     "SimulationScenario",
     "OperationalReportRecord",
+    "StockReservation",
+    "ReservationItem",
+    "RefundTransaction",
+    "OrderPaymentEvent",
+    "InventoryTransaction",
 ]

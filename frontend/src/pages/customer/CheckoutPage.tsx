@@ -254,7 +254,14 @@ export const CheckoutPage: React.FC = () => {
             : { name: user.full_name, email: user.email || undefined, contact: user.phone || undefined },
           description: `${college?.college_name || "CollegeBites"} • ${ordWithToken.order_number}`,
           onVerified: (verified) => {
-            pushToast(`Payment Verified! Token: ${verified.pickup_token_code}`, "success");
+            if (verified.status === "PAYMENT_EXCEPTION" || (verified.refund_status && verified.refund_status !== "NOT_REQUIRED")) {
+              pushToast(
+                "Your payment was received, but the item is no longer available. A refund has been initiated.",
+                "info"
+              );
+            } else {
+              pushToast(`Payment successful! Your order is confirmed. Token: ${verified.pickup_token_code}`, "success");
+            }
             setPendingOrder(null);
             navigate(`/orders/${verified.order_number}`);
           },
@@ -284,7 +291,14 @@ export const CheckoutPage: React.FC = () => {
         order: pendingOrder,
         description: `${college?.college_name || "CollegeBites"} • ${pendingOrder.order_number}`,
         onVerified: (verified) => {
-          pushToast(`Payment Verified! Pickup Token: ${verified.pickup_token_code}`, "success");
+          if (verified.status === "PAYMENT_EXCEPTION" || (verified.refund_status && verified.refund_status !== "NOT_REQUIRED")) {
+            pushToast(
+              "Your payment was received, but the item is no longer available. A refund has been initiated.",
+              "info"
+            );
+          } else {
+            pushToast(`Payment successful! Your order is confirmed. Token: ${verified.pickup_token_code}`, "success");
+          }
           setPendingOrder(null);
           navigate(`/orders/${verified.order_number}`);
         },
@@ -304,8 +318,15 @@ export const CheckoutPage: React.FC = () => {
         ? { "X-Guest-Token": pendingOrder.guest_access_token }
         : undefined;
       const res = await api.post<Order>(`/payments/razorpay/sync/${pendingOrder.id}`, {}, { headers });
-      if (res.data.payment_status === "CONFIRMED") {
-        pushToast(`Payment verified! Pickup Token: ${res.data.pickup_token_code}`, "success");
+      if (res.data.status === "PAYMENT_EXCEPTION" || (res.data.refund_status && res.data.refund_status !== "NOT_REQUIRED")) {
+        pushToast(
+          "Your payment was received, but the item is no longer available. A refund has been initiated.",
+          "info"
+        );
+        setPendingOrder(null);
+        navigate(`/orders/${res.data.order_number}`);
+      } else if (res.data.payment_status === "CONFIRMED") {
+        pushToast(`Payment successful! Your order is confirmed. Token: ${res.data.pickup_token_code}`, "success");
         setPendingOrder(null);
         navigate(`/orders/${res.data.order_number}`);
       } else {
@@ -330,7 +351,7 @@ export const CheckoutPage: React.FC = () => {
         razorpay_order_id: pendingOrder.razorpay_order_id,
         reason: "Customer cancelled payment on Razorpay gateway",
       });
-      pushToast("Payment marked failed. Slot released.", "error");
+      pushToast("Payment unsuccessful. Your reservation will be released after payment status verification.", "error");
       setPendingOrder(null);
       navigate(`/orders/${pendingOrder.order_number}`);
     } catch (err) {
@@ -703,6 +724,15 @@ export const CheckoutPage: React.FC = () => {
                 </div>
               </div>
               <Badge tone="amber">RZP: {pendingOrder.razorpay_order_id}</Badge>
+            </div>
+
+            <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs font-semibold text-amber-950">
+              Your items are reserved. Complete payment within 5 minutes.
+              {pendingOrder.reservation_expires_at && (
+                <span className="ml-1 font-mono text-amber-800">
+                  (Expires at {new Date(pendingOrder.reservation_expires_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})
+                </span>
+              )}
             </div>
 
             <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs text-slate-600 flex items-start gap-2">

@@ -213,107 +213,170 @@ def _finalize_confirmed_payment(
         )
         return serialize_order(db, loaded)
 
-    # GOAL 2: Atomically deduct portion & ingredient stock BEFORE confirming payment!
-    # First successful payment confirmed by the server wins; concurrent loser fails atomically.
-    from app.services.inventory_service import SOLD_OUT_MESSAGE, try_deduct_stock_for_order_atomic
+    # Check for active/expired StockReservation (atomic portion reservation lifecycle)
+    from app.models.stock_reservation import StockReservation
+    from app.services.stock_reservation_service import (
+        confirm_reservation_on_payment,
+        initiate_automatic_refund,
+    )
 
-    stock_ok, stock_err = try_deduct_stock_for_order_atomic(db, order, actor_user_id=actor_user_id)
-    if not stock_ok:
-        fail_msg = stock_err or SOLD_OUT_MESSAGE
-        if order.status in ("CREATED", "PAYMENT_PENDING"):
-            transition_order_status(
-                db, order, "PAYMENT_FAILED", actor_user_id=actor_user_id, reason=fail_msg
+    if order.status == "PAYMENT_EXCEPTION" or order.payment_status in (
+        "REFUND_PENDING",
+        "REFUND_PROCESSING",
+        "REFUNDED",
+    ):
+        loaded_exc = db.scalar(
+            select(Order)
+            .options(selectinload(Order.items).selectinload(OrderItem.customizations), selectinload(Order.status_history))
+            .where(Order.id == order.id)
+        )
+        return serialize_order(db, loaded_exc or order)
+
+    has_stock_res = db.scalar(select(StockReservation.id).where(StockReservation.order_id == order.id)) is not None
+    if has_stock_res:
+        fulfilled, fulfill_reason, stock_res = confirm_reservation_on_payment(
+            db,
+            order=order,
+            payment_id=payment.id,
+            provider_payment_id=provider_payment_id or payment_reference,
+            source=(raw_summary or {}).get("webhook_event") or "payment_verify",
+        )
+        if not fulfilled:
+            if payment.provider == "counter_pos":
+                db.add(
+                    PaymentTransaction(
+                        payment_id=payment.id,
+                        order_id=order.id,
+                        transaction_type="pos_sold_out_conflict",
+                        amount=payment.amount,
+                        status="CONFLICT",
+                        external_reference=payment_reference,
+                        raw_summary={"reason": fulfill_reason, **(raw_summary or {})},
+                    )
+                )
+                db.commit()
+                raise HTTPException(
+                    status_code=409,
+                    detail="Sorry, this item just sold out. Please return or reverse the payment.",
+                )
+            initiate_automatic_refund(
+                db,
+                order=order,
+                payment=payment,
+                reservation=stock_res,
+                provider_payment_id=provider_payment_id or payment_reference,
+                reason=f"Item unavailable at payment confirmation ({fulfill_reason})",
+                source=(raw_summary or {}).get("webhook_event") or "payment_verify",
+                actor_user_id=actor_user_id,
             )
-        order.payment_status = "FAILED"
-        order.failure_reason = fail_msg
-        payment.status = "FAILED"
-        payment.failure_reason = fail_msg
-        if provider_payment_id:
-            payment.provider_payment_id = provider_payment_id
-        if payment_method:
-            payment.method = payment_method
-        payment.payment_reference = payment_reference
-        payment.recorded_by_user_id = actor_user_id
+            db.commit()
+            db.expire_all()
+            loaded_ref = db.scalar(
+                select(Order)
+                .options(selectinload(Order.items).selectinload(OrderItem.customizations), selectinload(Order.status_history))
+                .where(Order.id == order.id)
+            )
+            return serialize_order(db, loaded_ref or order)
+        # Mark portions already atomically consumed so origin/main's helper doesn't double-deduct.
+        order.portion_deducted = True
+    else:
+        # Legacy / wallet / counter POS path: preserve origin/main's atomic portion+ingredient deduction
+        from app.services.inventory_service import SOLD_OUT_MESSAGE, try_deduct_stock_for_order_atomic
 
-        # Release pickup slot if reserved
-        resv = db.scalar(select(SlotReservation).where(SlotReservation.order_id == order.id))
-        if resv and resv.status == "reserved":
-            resv.status = "released"
-            slot = db.scalar(select(PickupSlot).where(PickupSlot.id == resv.pickup_slot_id).with_for_update())
-            if slot and slot.reserved_count > 0:
-                slot.reserved_count -= 1
-                safe_redis(lambda r: r.decr(f"cb:slot:{slot.id}:reserved"))
+        stock_ok, stock_err = try_deduct_stock_for_order_atomic(db, order, actor_user_id=actor_user_id)
+        if not stock_ok:
+            fail_msg = stock_err or SOLD_OUT_MESSAGE
+            if order.status in ("CREATED", "PAYMENT_PENDING"):
+                transition_order_status(
+                    db, order, "PAYMENT_FAILED", actor_user_id=actor_user_id, reason=fail_msg
+                )
+            order.payment_status = "FAILED"
+            order.failure_reason = fail_msg
+            payment.status = "FAILED"
+            payment.failure_reason = fail_msg
+            if provider_payment_id:
+                payment.provider_payment_id = provider_payment_id
+            if payment_method:
+                payment.method = payment_method
+            payment.payment_reference = payment_reference
+            payment.recorded_by_user_id = actor_user_id
 
-        # Counter POS: never mark confirmed, never auto-wallet-credit — tell cashier to reverse POS payment
-        if payment.provider == "counter_pos":
+            resv = db.scalar(select(SlotReservation).where(SlotReservation.order_id == order.id))
+            if resv and resv.status == "reserved":
+                resv.status = "released"
+                slot = db.scalar(select(PickupSlot).where(PickupSlot.id == resv.pickup_slot_id).with_for_update())
+                if slot and slot.reserved_count > 0:
+                    slot.reserved_count -= 1
+                    safe_redis(lambda r: r.decr(f"cb:slot:{slot.id}:reserved"))
+
+            if payment.provider == "counter_pos":
+                db.add(
+                    PaymentTransaction(
+                        payment_id=payment.id,
+                        order_id=order.id,
+                        transaction_type="pos_sold_out_conflict",
+                        amount=payment.amount,
+                        status="CONFLICT",
+                        external_reference=payment_reference,
+                        raw_summary={"reason": fail_msg, **(raw_summary or {})},
+                    )
+                )
+                record_audit_log(
+                    db,
+                    action="payment.pos_sold_out",
+                    entity_type="order",
+                    entity_id=order.order_number,
+                    actor_user_id=actor_user_id,
+                    details={"reason": fail_msg, "payment_method": payment.method},
+                )
+                db.commit()
+                raise HTTPException(
+                    status_code=409,
+                    detail="Sorry, this item just sold out. Please return or reverse the payment.",
+                )
+
+            from app.services.refund_service import dispatch_guest_pending_refund, issue_exception_refund_in_tx
+
             db.add(
                 PaymentTransaction(
                     payment_id=payment.id,
                     order_id=order.id,
-                    transaction_type="pos_sold_out_conflict",
+                    transaction_type="oversell_refund_triggered",
                     amount=payment.amount,
-                    status="CONFLICT",
+                    status="FAILED",
                     external_reference=payment_reference,
                     raw_summary={"reason": fail_msg, **(raw_summary or {})},
                 )
             )
-            record_audit_log(
+            pr = issue_exception_refund_in_tx(
                 db,
-                action="payment.pos_sold_out",
-                entity_type="order",
-                entity_id=order.order_number,
-                actor_user_id=actor_user_id,
-                details={"reason": fail_msg, "payment_method": payment.method},
-            )
-            db.commit()
-            raise HTTPException(
-                status_code=409,
-                detail="Sorry, this item just sold out. Please return or reverse the payment.",
-            )
-
-        # Online payment already captured: trigger approved exception (a) oversell refund
-        from app.services.refund_service import dispatch_guest_pending_refund, issue_exception_refund_in_tx
-
-        db.add(
-            PaymentTransaction(
-                payment_id=payment.id,
-                order_id=order.id,
-                transaction_type="oversell_refund_triggered",
+                order=order,
                 amount=payment.amount,
-                status="FAILED",
-                external_reference=payment_reference,
-                raw_summary={"reason": fail_msg, **(raw_summary or {})},
+                reason_code="oversell",
+                reason=fail_msg,
+                payment=payment,
+                actor_user_id=actor_user_id,
             )
-        )
-        pr = issue_exception_refund_in_tx(
-            db,
-            order=order,
-            amount=payment.amount,
-            reason_code="oversell",
-            reason=fail_msg,
-            payment=payment,
-            actor_user_id=actor_user_id,
-        )
-        order_id_val = order.id
-        canteen_id_val = order.canteen_id
-        order_number_val = order.order_number
-        pending_guest_rf_id = pr.id if pr.status == "PENDING" else None
-        db.commit()
-        if pending_guest_rf_id is not None:
-            dispatch_guest_pending_refund(db, pending_guest_rf_id)
-        emit_order_event_sync(
-            str(canteen_id_val),
-            str(order_id_val),
-            "order.failed",
-            {"order_number": order_number_val, "status": "PAYMENT_FAILED", "failure_reason": fail_msg},
-        )
-        db.expire_all()
-        loaded = db.scalar(
-            select(Order)
-            .options(selectinload(Order.items).selectinload(OrderItem.customizations), selectinload(Order.status_history))
-            .where(Order.id == order_id_val)
-        )
-        return serialize_order(db, loaded)
+            order_id_val = order.id
+            canteen_id_val = order.canteen_id
+            order_number_val = order.order_number
+            pending_guest_rf_id = pr.id if pr.status == "PENDING" else None
+            db.commit()
+            if pending_guest_rf_id is not None:
+                dispatch_guest_pending_refund(db, pending_guest_rf_id)
+            emit_order_event_sync(
+                str(canteen_id_val),
+                str(order_id_val),
+                "order.failed",
+                {"order_number": order_number_val, "status": "PAYMENT_FAILED", "failure_reason": fail_msg},
+            )
+            db.expire_all()
+            loaded = db.scalar(
+                select(Order)
+                .options(selectinload(Order.items).selectinload(OrderItem.customizations), selectinload(Order.status_history))
+                .where(Order.id == order_id_val)
+            )
+            return serialize_order(db, loaded)
 
     payment.status = "CONFIRMED"
     if provider_payment_id:
@@ -1121,6 +1184,21 @@ def handle_razorpay_webhook(db: Session, raw_body: bytes, x_razorpay_signature: 
                     }
                 return {"status": "processed", "event_id": event_id}
 
+    elif event_type in ("refund.created", "refund.processed", "refund.failed"):
+        refund_entity = (payload_root.get("refund") or {}).get("entity") or {}
+        from app.services.stock_reservation_service import handle_razorpay_refund_webhook
+
+        handle_razorpay_refund_webhook(
+            db,
+            event_type=event_type,
+            refund_entity=refund_entity,
+            payment_entity=payment_entity,
+        )
+        evt.processed = True
+        evt.processed_at = datetime.now(timezone.utc)
+        db.commit()
+        return {"status": "refund_webhook_processed", "event_id": event_id}
+
     elif event_type == "payment.failed" and rzp_order_id:
         from app.models.wallet import WalletTopup
 
@@ -1173,6 +1251,18 @@ def mark_payment_failed(db: Session, *, order: Order, payment: Payment, reason: 
 
     if was_pending:
         transition_order_status(db, order, "PAYMENT_FAILED", reason=reason)
+        try:
+            from app.services.stock_reservation_service import release_reservation_for_order
+
+            release_reservation_for_order(
+                db,
+                order_id=order.id,
+                target_status="PAYMENT_FAILED",
+                reason=reason,
+                source="payment_failed",
+            )
+        except Exception:
+            pass
     rollback_unpaid_incentives(db, order)
 
     db.add(
@@ -1323,6 +1413,9 @@ def retry_online_payment(
                 resv.status = "reserved"
                 resv.expires_at = datetime.now(timezone.utc) + timedelta(minutes=15)
                 safe_redis(lambda r: r.incr(f"cb:slot:{slot.id}:reserved"))
+        from app.services.stock_reservation_service import re_reserve_stock_for_retry
+
+        re_reserve_stock_for_retry(db, order=order)
         order.status = "PAYMENT_PENDING"
         order.payment_status = "PENDING"
         order.failure_reason = None

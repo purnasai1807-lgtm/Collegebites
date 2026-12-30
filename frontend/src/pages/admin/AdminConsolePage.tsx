@@ -43,6 +43,9 @@ const KitchenPrinterDashboardTab = lazy(() =>
 const CustomQRAdminPanel = lazy(() =>
   import("./components/CustomQRAdminPanel").then((m) => ({ default: m.CustomQRAdminPanel }))
 );
+const PaymentStockMonitorPanel = lazy(() =>
+  import("./components/PaymentStockMonitorPanel").then((m) => ({ default: m.PaymentStockMonitorPanel }))
+);
 
 const AdminPanelFallback = () => (
   <Card className="p-6 text-center text-xs text-slate-500">Loading operations module...</Card>
@@ -71,6 +74,7 @@ export const AdminConsolePage: React.FC = () => {
     | "promotions"
     | "support"
     | "reconciliation"
+    | "stock_protection"
     | "custom_qr"
     | "security"
     | "backup"
@@ -263,6 +267,7 @@ export const AdminConsolePage: React.FC = () => {
           { k: "promotions", l: "Banners & Announcements" },
           { k: "support", l: "Support Tickets" },
           { k: "reconciliation", l: "Reconciliation" },
+          { k: "stock_protection", l: "Payment & Stock Monitor" },
           { k: "custom_qr", l: "Custom UPI QR" },
           { k: "security", l: "Security & Fraud" },
           ...(isCollegeAdmin ? [{ k: "backup", l: "Backups & DR" }] : []),
@@ -645,6 +650,12 @@ export const AdminConsolePage: React.FC = () => {
       {tab === "reconciliation" && (
         <Suspense fallback={<AdminPanelFallback />}>
           <ReconciliationPanel isCollegeAdmin={isCollegeAdmin} activeCanteenId={activeCanteenId} downloadBlob={downloadBlob} />
+        </Suspense>
+      )}
+
+      {tab === "stock_protection" && (
+        <Suspense fallback={<AdminPanelFallback />}>
+          <PaymentStockMonitorPanel activeCanteenId={activeCanteenId} />
         </Suspense>
       )}
 

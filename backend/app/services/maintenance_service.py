@@ -109,9 +109,15 @@ def run_scheduled_maintenance(
     )
     from app.services.receipt_service import process_retryable_network_print_jobs
     from app.services.queue_service import sweep_active_order_sla_deadlines
+    from app.services.stock_reservation_service import (
+        release_expired_stock_reservations,
+        retry_failed_refunds,
+    )
 
     sla_sweep_stats = sweep_active_order_sla_deadlines(db)
     print_recovery_stats = process_retryable_network_print_jobs(db)
+    release_expired_stock_reservations(db, check_gateway=True)
+    retry_failed_refunds(db)
     from app.services import event_engine_service
 
     event_recovery_stats = event_engine_service.recover_and_process_events(

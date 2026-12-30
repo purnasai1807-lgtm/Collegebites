@@ -162,6 +162,7 @@ def list_items(
             i.is_available,
             i.is_available_to_order,
             i.available_portions,
+            i.reserved_quantity,
             i.insufficient_ingredients,
             i.name,
         )

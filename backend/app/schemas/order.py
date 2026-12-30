@@ -211,10 +211,17 @@ class OrderOut(ORMModel):
     guest_access_token: Optional[str] = None
     razorpay_order_id: Optional[str] = None
     razorpay_key_id: Optional[str] = None
+    reservation_code: Optional[str] = None
+    reservation_status: Optional[str] = None
+    reservation_expires_at: Optional[datetime] = None
     cancellation_policy_text: Optional[str] = None
     failure_reason: Optional[str] = None
     refund_status: Optional[str] = None
     refund_message: Optional[str] = None
+    refund_reference: Optional[str] = None
+    refund_amount: Optional[Decimal] = None
+    refund_reason: Optional[str] = None
+    provider_refund_id: Optional[str] = None
     created_at: datetime
     confirmed_at: Optional[datetime]
     accepted_at: Optional[datetime]

@@ -289,5 +289,81 @@ class RazorpayGateway:
         ) as exc:
             raise RuntimeError(f"Razorpay refund failed: {exc}") from exc
 
+    def create_refund(
+        self,
+        *,
+        provider_payment_id: str,
+        amount: Decimal,
+        idempotency_key: str,
+        reason: str,
+        notes: Optional[dict[str, str]] = None,
+    ) -> dict[str, Any]:
+        """Initiate a Razorpay refund with idempotent notes/receipt. Raises in production if unconfigured."""
+        amount_paise = int((Decimal(str(amount)) * 100).quantize(Decimal("1")))
+        if amount_paise <= 0:
+            raise ValueError("Refund amount must be greater than zero.")
+        clean_pid = (provider_payment_id or "").strip()
+        if not clean_pid:
+            raise ValueError("provider_payment_id is required to initiate a refund.")
+        if self.use_live_api:
+            merged_notes = {
+                **(notes or {}),
+                "reason": reason[:200],
+                "idempotency_key": idempotency_key[:200],
+            }
+            resp = self.refund_payment(clean_pid, amount_paise, notes=merged_notes, speed="normal")
+            raw_status = str((resp or {}).get("status") or "pending").lower()
+            return {
+                "provider_refund_id": (resp or {}).get("id"),
+                "status": raw_status,
+                "amount": float(Decimal(str((resp or {}).get("amount", amount_paise))) / Decimal("100")),
+                "currency": (resp or {}).get("currency") or "INR",
+                "raw": resp or {},
+            }
+        if settings.is_production:
+            raise RuntimeError("Live Razorpay credentials are required to process refunds in production.")
+        digest = hashlib.sha256(f"{clean_pid}|{idempotency_key}".encode("utf-8")).hexdigest()[:14]
+        return {
+            "provider_refund_id": f"rfnd_test_{digest}",
+            "status": "processed",
+            "amount": float(Decimal(str(amount)).quantize(Decimal("0.01"))),
+            "currency": "INR",
+            "mode": "test",
+            "raw": {
+                "id": f"rfnd_test_{digest}",
+                "payment_id": clean_pid,
+                "amount": amount_paise,
+                "currency": "INR",
+                "status": "processed",
+                "receipt": idempotency_key[:40],
+            },
+        }
+
+    def fetch_refund(self, provider_payment_id: str, provider_refund_id: str) -> dict[str, Any]:
+        """Fetch the latest status of an existing Razorpay refund."""
+        clean_pid = (provider_payment_id or "").strip()
+        clean_rid = (provider_refund_id or "").strip()
+        if not clean_rid:
+            raise ValueError("provider_refund_id is required to fetch refund status.")
+        if self.use_live_api:
+            client = self._client()
+            try:
+                resp = client.payment.fetch_refund(clean_pid, clean_rid) if clean_pid else client.refund.fetch(clean_rid)
+            except Exception:
+                resp = client.refund.fetch(clean_rid)
+            return {
+                "provider_refund_id": (resp or {}).get("id") or clean_rid,
+                "status": str((resp or {}).get("status") or "pending").lower(),
+                "raw": resp or {},
+            }
+        if settings.is_production:
+            raise RuntimeError("Live Razorpay credentials are required to fetch refunds in production.")
+        return {
+            "provider_refund_id": clean_rid,
+            "status": "processed",
+            "mode": "test",
+            "raw": {"id": clean_rid, "status": "processed"},
+        }
+
 
 razorpay_gateway = RazorpayGateway()

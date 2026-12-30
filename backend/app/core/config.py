@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     DATABASE_URL_UNPOOLED: str = ""
     TEST_DATABASE_URL: str = "postgresql+psycopg://postgres@127.0.0.1:5432/collegebites_test"
     PAYMENT_PENDING_TIMEOUT_MINUTES: int = 30
+    STOCK_RESERVATION_TTL_MINUTES: int = 5
+    REFUND_MAX_RETRIES: int = 5
+    REFUND_RETRY_BASE_SECONDS: int = 60
     DB_POOL_SIZE: int = 12
     DB_MAX_OVERFLOW: int = 18
     DB_POOL_TIMEOUT: int = 15

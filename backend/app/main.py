@@ -48,10 +48,19 @@ async def _background_print_recovery_loop(stop_event: asyncio.Event) -> None:
         try:
             def _tick() -> dict[str, int]:
                 from app.services.receipt_service import process_retryable_network_print_jobs
+                from app.services.stock_reservation_service import (
+                    release_expired_stock_reservations,
+                    retry_failed_refunds,
+                )
 
                 with SessionLocal() as worker_db:
                     res = process_retryable_network_print_jobs(worker_db)
                     worker_db.commit()
+                    try:
+                        release_expired_stock_reservations(worker_db, check_gateway=True)
+                        retry_failed_refunds(worker_db)
+                    except Exception as sr_exc:
+                        perf_logger.warning("Stock reservation / refund recovery tick failed: %s", sr_exc)
                     return res
 
             stats = await anyio.to_thread.run_sync(_tick)
@@ -102,6 +111,19 @@ async def lifespan(_app: FastAPI):
                         perf_logger.info("Startup print queue recovery completed: %s", prec)
             except Exception as exc:
                 perf_logger.warning("Startup print queue recovery skipped: %s", exc)
+            try:
+                from app.services.stock_reservation_service import (
+                    release_expired_stock_reservations,
+                    retry_failed_refunds,
+                )
+
+                with SessionLocal() as sr_db:
+                    sr_res = release_expired_stock_reservations(sr_db, check_gateway=True)
+                    rf_res = retry_failed_refunds(sr_db)
+                    if sr_res.get("expired_released") or rf_res.get("checked"):
+                        perf_logger.info("Startup stock/refund recovery: reservations=%s refunds=%s", sr_res, rf_res)
+            except Exception as exc:
+                perf_logger.warning("Startup stock/refund recovery skipped: %s", exc)
 
         if serverless:
             verify_production_schema(engine)

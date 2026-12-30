@@ -1,0 +1,375 @@
+import React, { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { Eye, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
+import { api, getApiError } from "../../../api/client";
+import { Badge, Button, Card, Modal, useToast } from "../../../components/ui/Primitives";
+
+interface MonitorDashboard {
+  reservation_ttl_minutes: number;
+  counts: {
+    active_reservations: number;
+    pending_payments: number;
+    successful_payments: number;
+    failed_payments: number;
+    expired_reservations: number;
+    released_reservations: number;
+    auto_released_stock_units: number;
+    refund_pending: number;
+    refund_processing: number;
+    completed_refunds: number;
+    failed_refunds: number;
+    reconciliation_issues: number;
+  };
+  recent_events: Array<{
+    id: string;
+    order_id: string;
+    event_type: string;
+    source: string;
+    status_before?: string | null;
+    status_after?: string | null;
+    external_reference?: string | null;
+    created_at?: string | null;
+  }>;
+  recent_inventory_transactions: Array<{
+    id: string;
+    food_item_id?: string | null;
+    order_id?: string | null;
+    transaction_type: string;
+    quantity_delta: number;
+    stock_before?: number | null;
+    stock_after?: number | null;
+    reserved_before?: number | null;
+    reserved_after?: number | null;
+    notes?: string | null;
+    created_at?: string | null;
+  }>;
+}
+
+export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = ({ activeCanteenId }) => {
+  const { pushToast } = useToast();
+  const [resFilter, setResFilter] = useState("");
+  const [refFilter, setRefFilter] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [timelineOrderId, setTimelineOrderId] = useState<string | null>(null);
+
+  const qs = activeCanteenId ? `?canteen_id=${activeCanteenId}` : "";
+
+  const { data: dash, refetch: refetchDash } = useQuery<MonitorDashboard>({
+    queryKey: ["stock-prot-dash", activeCanteenId],
+    queryFn: async () => (await api.get(`/stock-protection/dashboard${qs}`)).data,
+    refetchInterval: 15_000,
+  });
+
+  const { data: reservations = [], refetch: refetchRes } = useQuery<any[]>({
+    queryKey: ["stock-prot-res", activeCanteenId, resFilter],
+    queryFn: async () => {
+      const p = new URLSearchParams();
+      if (activeCanteenId) p.set("canteen_id", activeCanteenId);
+      if (resFilter) p.set("status", resFilter);
+      return (await api.get(`/stock-protection/reservations?${p.toString()}`)).data;
+    },
+  });
+
+  const { data: refunds = [], refetch: refetchRefs } = useQuery<any[]>({
+    queryKey: ["stock-prot-refs", activeCanteenId, refFilter],
+    queryFn: async () => {
+      const p = new URLSearchParams();
+      if (activeCanteenId) p.set("canteen_id", activeCanteenId);
+      if (refFilter) p.set("status", refFilter);
+      return (await api.get(`/stock-protection/refunds?${p.toString()}`)).data;
+    },
+  });
+
+  const { data: timeline } = useQuery<any>({
+    queryKey: ["stock-prot-timeline", timelineOrderId],
+    enabled: Boolean(timelineOrderId),
+    queryFn: async () => (await api.get(`/stock-protection/orders/${timelineOrderId}/timeline`)).data,
+  });
+
+  const refreshAll = () => {
+    void refetchDash();
+    void refetchRes();
+    void refetchRefs();
+  };
+
+  const handleSweep = async () => {
+    setBusy(true);
+    try {
+      const r = await api.post("/stock-protection/sweep-expired");
+      const released = r.data?.reservations?.expired_released ?? 0;
+      const retried = r.data?.refunds?.checked ?? 0;
+      pushToast(`Sweep complete: ${released} expired released, ${retried} refund(s) checked.`, "success");
+      refreshAll();
+    } catch (err) {
+      pushToast(getApiError(err, "Sweep failed"), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRetryRefund = async (refundId: string) => {
+    setBusy(true);
+    try {
+      const r = await api.post(`/stock-protection/refunds/${refundId}/retry`);
+      pushToast(`Refund status: ${r.data?.refund?.status || "updated"}`, "success");
+      refreshAll();
+    } catch (err) {
+      pushToast(getApiError(err, "Refund retry failed"), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const c = dash?.counts;
+  const kpis = [
+    { label: "Active Reservations", value: c?.active_reservations ?? 0, tone: "text-blue-700" },
+    { label: "Pending Payments", value: c?.pending_payments ?? 0, tone: "text-amber-700" },
+    { label: "Successful Payments", value: c?.successful_payments ?? 0, tone: "text-emerald-700" },
+    { label: "Failed Payments", value: c?.failed_payments ?? 0, tone: "text-red-700" },
+    { label: "Expired Reservations", value: c?.expired_reservations ?? 0, tone: "text-slate-700" },
+    { label: "Auto-Released Units", value: c?.auto_released_stock_units ?? 0, tone: "text-indigo-700" },
+    { label: "Refund Pending", value: c?.refund_pending ?? 0, tone: "text-amber-700" },
+    { label: "Refund Processing", value: c?.refund_processing ?? 0, tone: "text-blue-700" },
+    { label: "Completed Refunds", value: c?.completed_refunds ?? 0, tone: "text-emerald-700" },
+    { label: "Failed Refunds", value: c?.failed_refunds ?? 0, tone: "text-red-700" },
+    { label: "Reconciliation Issues", value: c?.reconciliation_issues ?? 0, tone: "text-red-700" },
+  ];
+
+  return (
+    <div className="space-y-4">
+      <Card className="p-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+            <ShieldCheck className="h-5 w-5 text-[#76010d]" />
+            Real-Time Payment &amp; Stock Reservation Monitor
+          </h2>
+          <p className="text-xs text-slate-500">
+            Atomic portion reservations ({dash?.reservation_ttl_minutes ?? 5} min TTL), duplicate-token protection, and automatic refund recovery.
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <Button size="sm" variant="outline" onClick={refreshAll}>
+            <RefreshCw className="h-3.5 w-3.5" /> Refresh
+          </Button>
+          <Button size="sm" variant="primary" disabled={busy} onClick={() => void handleSweep()}>
+            <RotateCcw className="h-3.5 w-3.5" /> Sweep Expired &amp; Retry Refunds
+          </Button>
+        </div>
+      </Card>
+
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        {kpis.map((k) => (
+          <Card key={k.label} className="p-3">
+            <div className="text-[11px] font-semibold text-slate-500">{k.label}</div>
+            <div className={`text-2xl font-black mt-1 ${k.tone}`}>{k.value}</div>
+          </Card>
+        ))}
+      </div>
+
+      <Card className="p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-bold text-slate-900">Automatic Refund Transactions ({refunds.length})</h3>
+          <div className="flex flex-wrap gap-1">
+            {["", "REFUND_PENDING", "REFUND_PROCESSING", "REFUNDED", "REFUND_FAILED"].map((st) => (
+              <Button key={st || "all"} size="sm" variant={refFilter === st ? "secondary" : "outline"} onClick={() => setRefFilter(st)}>
+                {st || "All"}
+              </Button>
+            ))}
+          </div>
+        </div>
+        {refunds.length === 0 ? (
+          <div className="text-xs text-slate-500">No refund transactions recorded.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="text-slate-500 border-b">
+                <tr>
+                  <th className="py-2 pr-3">Refund Ref</th>
+                  <th className="py-2 pr-3">Order</th>
+                  <th className="py-2 pr-3">Amount</th>
+                  <th className="py-2 pr-3">Status</th>
+                  <th className="py-2 pr-3">Retries</th>
+                  <th className="py-2 pr-3">Reason</th>
+                  <th className="py-2">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {refunds.map((r) => (
+                  <tr key={r.id} className="border-b border-slate-100">
+                    <td className="py-2 pr-3 font-mono font-semibold">{r.refund_reference}</td>
+                    <td className="py-2 pr-3 font-mono">{r.order_number || r.order_id.slice(0, 8)}</td>
+                    <td className="py-2 pr-3 font-bold">₹{r.amount}</td>
+                    <td className="py-2 pr-3">
+                      <Badge tone={r.status === "REFUNDED" ? "green" : r.status === "REFUND_FAILED" ? "red" : "amber"}>
+                        {r.status}
+                      </Badge>
+                    </td>
+                    <td className="py-2 pr-3">{r.retry_count}/{r.max_retries}</td>
+                    <td className="py-2 pr-3 max-w-xs truncate">{r.failure_reason || r.reason}</td>
+                    <td className="py-2 flex gap-1.5">
+                      <Button size="sm" variant="outline" onClick={() => setTimelineOrderId(r.order_id)}>
+                        <Eye className="h-3 w-3" /> Inspect
+                      </Button>
+                      {r.status !== "REFUNDED" && (
+                        <Button size="sm" variant="primary" disabled={busy} onClick={() => void handleRetryRefund(r.id)}>
+                          Retry Refund
+                        </Button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <Card className="p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-bold text-slate-900">Stock Reservations ({reservations.length})</h3>
+          <div className="flex flex-wrap gap-1">
+            {["", "RESERVED", "PAYMENT_PENDING", "PAYMENT_SUCCESS", "EXPIRED", "RELEASED", "REFUND_PENDING", "REFUNDED"].map((st) => (
+              <Button key={st || "all"} size="sm" variant={resFilter === st ? "secondary" : "outline"} onClick={() => setResFilter(st)}>
+                {st || "All"}
+              </Button>
+            ))}
+          </div>
+        </div>
+        {reservations.length === 0 ? (
+          <div className="text-xs text-slate-500">No stock reservations found.</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs text-left">
+              <thead className="text-slate-500 border-b">
+                <tr>
+                  <th className="py-2 pr-3">Code</th>
+                  <th className="py-2 pr-3">Order</th>
+                  <th className="py-2 pr-3">Items</th>
+                  <th className="py-2 pr-3">Status</th>
+                  <th className="py-2 pr-3">Expires</th>
+                  <th className="py-2">Inspect</th>
+                </tr>
+              </thead>
+              <tbody>
+                {reservations.map((r) => (
+                  <tr key={r.id} className="border-b border-slate-100">
+                    <td className="py-2 pr-3 font-mono font-semibold">{r.reservation_code}</td>
+                    <td className="py-2 pr-3 font-mono">{r.order_number || r.order_id.slice(0, 8)}</td>
+                    <td className="py-2 pr-3">
+                      {(r.items || []).map((i: any) => `${i.item_name} ×${i.quantity}`).join(", ")}
+                    </td>
+                    <td className="py-2 pr-3">
+                      <Badge
+                        tone={
+                          r.status === "PAYMENT_SUCCESS" || r.status === "REFUNDED"
+                            ? "green"
+                            : r.status === "EXPIRED" || r.status === "PAYMENT_FAILED" || r.status === "REFUND_PENDING"
+                            ? "red"
+                            : "blue"
+                        }
+                      >
+                        {r.status}
+                      </Badge>
+                    </td>
+                    <td className="py-2 pr-3">{r.expires_at ? new Date(r.expires_at).toLocaleTimeString() : "-"}</td>
+                    <td className="py-2">
+                      <Button size="sm" variant="outline" onClick={() => setTimelineOrderId(r.order_id)}>
+                        <Eye className="h-3 w-3" /> Timeline
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card className="p-4 space-y-2">
+          <h3 className="font-bold text-slate-900">Recent Payment &amp; Reservation Events</h3>
+          <div className="max-h-64 overflow-y-auto space-y-1.5 text-xs">
+            {(dash?.recent_events || []).map((ev) => (
+              <div key={ev.id} className="flex items-center justify-between border-b border-slate-100 py-1.5 gap-2">
+                <div>
+                  <span className="font-bold text-slate-800">{ev.event_type}</span>{" "}
+                  <span className="text-slate-400">({ev.source})</span>
+                  {ev.status_after && <span className="ml-1 text-slate-600">→ {ev.status_after}</span>}
+                </div>
+                <span className="text-[10px] text-slate-400 shrink-0">
+                  {ev.created_at ? new Date(ev.created_at).toLocaleTimeString() : ""}
+                </span>
+              </div>
+            ))}
+          </div>
+        </Card>
+
+        <Card className="p-4 space-y-2">
+          <h3 className="font-bold text-slate-900">Inventory Audit Log</h3>
+          <div className="max-h-64 overflow-y-auto space-y-1.5 text-xs">
+            {(dash?.recent_inventory_transactions || []).map((tx) => (
+              <div key={tx.id} className="flex items-center justify-between border-b border-slate-100 py-1.5 gap-2">
+                <div>
+                  <span className="font-bold text-slate-800">{tx.transaction_type}</span>{" "}
+                  <span className="font-mono text-slate-600">
+                    Δ{tx.quantity_delta >= 0 ? `+${tx.quantity_delta}` : tx.quantity_delta}
+                  </span>{" "}
+                  <span className="text-slate-500">
+                    (stock {tx.stock_before ?? "∞"}→{tx.stock_after ?? "∞"}, res {tx.reserved_before ?? 0}→{tx.reserved_after ?? 0})
+                  </span>
+                </div>
+                <span className="text-[10px] text-slate-400 shrink-0">
+                  {tx.created_at ? new Date(tx.created_at).toLocaleTimeString() : ""}
+                </span>
+              </div>
+            ))}
+          </div>
+        </Card>
+      </div>
+
+      <Modal open={Boolean(timelineOrderId)} onClose={() => setTimelineOrderId(null)} title="Order Payment & Stock Timeline">
+        {timeline ? (
+          <div className="space-y-3 text-xs max-h-[70vh] overflow-y-auto">
+            <div className="rounded-lg bg-slate-50 p-3 space-y-1">
+              <div className="font-bold text-slate-900">Order {timeline.order.order_number}</div>
+              <div>
+                Status: <strong>{timeline.order.status}</strong> • Payment: <strong>{timeline.order.payment_status}</strong> • Amount: ₹{timeline.order.total_amount}
+              </div>
+              {timeline.order.token_id && <div>Token: <span className="font-mono font-bold">{timeline.order.token_id}</span></div>}
+            </div>
+            {timeline.reservation && (
+              <div>
+                <div className="font-bold text-slate-700 mb-1">Reservation {timeline.reservation.reservation_code} ({timeline.reservation.status})</div>
+                <ul className="list-disc pl-4 space-y-0.5">
+                  {timeline.reservation.items.map((i: any) => (
+                    <li key={i.food_item_id}>{i.item_name} ×{i.quantity} — {i.status}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {timeline.refunds.length > 0 && (
+              <div>
+                <div className="font-bold text-slate-700 mb-1">Refunds</div>
+                {timeline.refunds.map((rf: any) => (
+                  <div key={rf.id} className="rounded border p-2 mb-1">
+                    {rf.refund_reference} • {rf.status} • ₹{rf.amount} {rf.provider_refund_id ? `• ${rf.provider_refund_id}` : ""}
+                  </div>
+                ))}
+              </div>
+            )}
+            <div>
+              <div className="font-bold text-slate-700 mb-1">Event Audit Trail ({timeline.events.length})</div>
+              {timeline.events.map((ev: any) => (
+                <div key={ev.id} className="border-b py-1">
+                  <strong>{ev.event_type}</strong> ({ev.source}) {ev.status_before || "-"} → {ev.status_after || "-"}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <div className="text-xs text-slate-500">Loading timeline...</div>
+        )}
+      </Modal>
+    </div>
+  );
+};
