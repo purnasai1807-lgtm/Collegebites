@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { CreditCard, Printer, QrCode, Search, ShoppingBag, Trash2 } from "lucide-react";
 import { api, getApiError } from "../../api/client";
+import { shortToken } from "../../utils/token";
 import { useRealtimeSync } from "../../hooks/useRealtimeSync";
 import { useAppStore } from "../../store/useAppStore";
 import type { Canteen, FoodItem, Order, ReceiptSnapshot } from "../../types";
@@ -455,7 +456,7 @@ export const CashierPOSPage: React.FC = () => {
                     <div>
                       <div className="flex flex-wrap items-center gap-2 font-bold text-sm">
                         <span>{o.order_number}</span>
-                        {o.pickup_token_code && <Badge tone="amber">Token {o.pickup_token_code}</Badge>}
+                        {o.pickup_token_code && <Badge tone="amber">Token {shortToken(o.pickup_token_code)}</Badge>}
                         <Badge tone={o.status === "READY" ? "green" : "blue"}>{o.status}</Badge>
                         <Badge tone="slate">{o.payment_method}</Badge>
                       </div>
@@ -505,7 +506,7 @@ export const CashierPOSPage: React.FC = () => {
             <Input
               value={orderSearchQ}
               onChange={(e) => setOrderSearchQ(e.target.value)}
-              placeholder="Search by Token (A001), Order No (CB-...), Name, or Phone..."
+              placeholder="Search by Token (0001), Order No (CB-...), Name, or Phone..."
             />
             <Button type="submit">
               <Search className="h-4 w-4" /> Search
@@ -518,7 +519,7 @@ export const CashierPOSPage: React.FC = () => {
                 <div>
                   <div className="flex items-center gap-2 font-bold text-sm">
                     <span>{o.order_number}</span>
-                    {o.pickup_token_code && <Badge tone="default">Token {o.pickup_token_code}</Badge>}
+                    {o.pickup_token_code && <Badge tone="default">Token {shortToken(o.pickup_token_code)}</Badge>}
                     <Badge tone={o.payment_status === "CONFIRMED" ? "green" : "amber"}>{o.payment_status}</Badge>
                     <Badge tone="slate">{o.status}</Badge>
                   </div>

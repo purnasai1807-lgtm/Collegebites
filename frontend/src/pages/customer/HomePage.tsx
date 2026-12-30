@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
+import { shortToken } from "../../utils/token";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -327,7 +328,7 @@ export const HomePage: React.FC = () => {
             <span className="h-2.5 w-2.5 rounded-full bg-emerald-400 animate-ping" />
             <div className="text-xs sm:text-sm font-bold">
               Live Order {activeOrder.order_number} • Token{" "}
-              <span className="text-[#fdedce] font-mono text-base">{activeOrder.pickup_token_code}</span> is{" "}
+              <span className="text-[#fdedce] font-mono text-base">{shortToken(activeOrder.pickup_token_code)}</span> is{" "}
               <span className="underline">{activeOrder.status}</span>
               {activeOrder.queue_position && activeOrder.queue_position > 0
                 ? ` • Queue #${activeOrder.queue_position} (~${activeOrder.dynamic_wait_minutes ?? activeOrder.estimated_prep_minutes}m wait)`

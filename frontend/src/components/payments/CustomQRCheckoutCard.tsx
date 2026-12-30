@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { AlertTriangle, CheckCircle2, Clock, QrCode, RefreshCw, ShieldAlert, XCircle } from "lucide-react";
 import { api, getApiError } from "../../api/client";
+import { shortToken } from "../../utils/token";
 import type { CustomQRConfigStatus, CustomQRPayment } from "../../types/customQr";
 import { Badge, Button, Card, useToast } from "../ui/Primitives";
 
@@ -225,7 +226,7 @@ export const CustomQRCheckoutCard: React.FC<CustomQRCheckoutCardProps> = ({
             <CheckCircle2 className="h-5 w-5 text-emerald-600" /> Payment Verified &amp; Confirmed
           </div>
           {payment.pickup_token_id && (
-            <div className="font-mono text-lg font-black text-emerald-900">{payment.pickup_token_id}</div>
+            <div className="font-mono text-2xl font-black text-emerald-900">{shortToken(payment.pickup_token_id)}</div>
           )}
           {payment.provider_transaction_reference && (
             <div className="font-mono text-[11px] text-emerald-800">

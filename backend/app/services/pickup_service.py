@@ -279,11 +279,20 @@ def verify_pickup(db: Session, payload: PickupVerifyRequest, staff_user_id: UUID
     elif payload.pickup_token:
         method = "manual_token"
         presented = payload.pickup_token.strip().upper()
+        # Allow short numeric entry (e.g. "0001", "1", "10000") matching today's IST sequence number
+        numeric_seq = int(presented) if presented.isdigit() and int(presented) > 0 else None
+        today_ist = today_college()
+        token_match = (
+            (PickupToken.token_code == presented)
+            | ((PickupToken.sequence_number == numeric_seq) & (PickupToken.service_date == today_ist))
+            if numeric_seq is not None
+            else (PickupToken.token_code == presented)
+        )
         active_stmt = (
             select(PickupToken)
             .join(Order, Order.id == PickupToken.order_id)
             .where(
-                PickupToken.token_code == presented,
+                token_match,
                 Order.status.in_(("PLACED", "ACCEPTED", "PREPARING", "READY")),
             )
         )
@@ -291,7 +300,7 @@ def verify_pickup(db: Session, payload: PickupVerifyRequest, staff_user_id: UUID
             active_stmt = active_stmt.where(PickupToken.canteen_id == payload.canteen_id)
         token_row = db.scalar(active_stmt.order_by(PickupToken.created_at.desc()))
         if not token_row:
-            stmt = select(PickupToken).where(PickupToken.token_code == presented, PickupToken.service_date == today_college())
+            stmt = select(PickupToken).where(token_match, PickupToken.service_date == today_ist)
             if payload.canteen_id:
                 stmt = stmt.where(PickupToken.canteen_id == payload.canteen_id)
             token_row = db.scalar(stmt.order_by(PickupToken.created_at.desc()))

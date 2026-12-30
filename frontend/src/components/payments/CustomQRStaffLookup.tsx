@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { QrCode, Search, ShieldCheck } from "lucide-react";
 import { api } from "../../api/client";
+import { shortToken } from "../../utils/token";
 import type { CustomQRPayment } from "../../types/customQr";
 import { Badge, Button, Card, Input, Select } from "../ui/Primitives";
 
@@ -87,7 +88,7 @@ export const CustomQRStaffLookup: React.FC<{ canteenId?: string }> = ({ canteenI
                   rows.map((r) => (
                     <tr key={r.id}>
                       <td className="py-2 pr-3 font-mono font-bold text-slate-800">{r.order_number || "-"}</td>
-                      <td className="py-2 pr-3 font-mono text-emerald-700 font-bold">{r.pickup_token_id || "-"}</td>
+                      <td className="py-2 pr-3 font-mono text-emerald-700 font-bold">{shortToken(r.pickup_token_id) || "-"}</td>
                       <td className="py-2 pr-3 font-mono text-[11px] text-slate-600">{r.merchant_reference}</td>
                       <td className="py-2 pr-3 font-bold">₹{r.amount}</td>
                       <td className="py-2 pr-3">

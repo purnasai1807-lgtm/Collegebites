@@ -16,6 +16,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { api, getApiError } from "../../api/client";
+import { shortToken } from "../../utils/token";
 import { useRealtimeSync } from "../../hooks/useRealtimeSync";
 import { playOrderAlertChime } from "../../utils/notifications";
 import { useAppStore } from "../../store/useAppStore";
@@ -123,7 +124,7 @@ const TokenOrderCard: React.FC<CardProps> = memo(({
         <div>
           <div className="flex items-center gap-1.5">
             <span className="text-2xl font-black tracking-wide text-slate-900 font-mono">
-              {card.token_code}
+              {shortToken(card.token_code)}
             </span>
             {card.is_priority && (
               <Badge tone="red">
@@ -372,19 +373,19 @@ export const OperationalTokenBoardPage: React.FC = () => {
           counter_id: card.counter_id,
           verification_method: "manual_token",
         });
-        pushToast(`Token ${card.token_code} completed`, "success");
+        pushToast(`Token ${shortToken(card.token_code)} completed`, "success");
       } else {
         const res = await executeOrQueueSafeMutation({
           method: "POST",
           url: `/kitchen/orders/${card.order_id}/${action}`,
           category: "kitchen_status",
-          label: `Token ${card.token_code}: ${action}`,
+          label: `Token ${shortToken(card.token_code)}: ${action}`,
           invalidateKeys: [["operational-token-board"], ["kitchen-orders"]],
         });
         pushToast(
           res.queued
-            ? `Offline: "${action}" queued for ${card.token_code} and will sync on reconnect`
-            : `Token ${card.token_code} moved to next stage`,
+            ? `Offline: "${action}" queued for ${shortToken(card.token_code)} and will sync on reconnect`
+            : `Token ${shortToken(card.token_code)} moved to next stage`,
           res.queued ? "info" : "success"
         );
       }
@@ -525,7 +526,7 @@ export const OperationalTokenBoardPage: React.FC = () => {
           <div className="rounded-xl border border-[#76010d]/25 bg-[#fdf8f0] px-3 py-2">
             <div className="text-[10px] font-bold uppercase text-[#76010d]">Current Token</div>
             <div className="text-sm font-black font-mono text-[#380106]">
-              {dailySummary.current_token_id || "—"}
+              {shortToken(dailySummary.current_token_id) || "—"}
             </div>
           </div>
           <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2">
@@ -615,7 +616,7 @@ export const OperationalTokenBoardPage: React.FC = () => {
       <Modal
         open={Boolean(qrModalCard)}
         onClose={() => setQrModalCard(null)}
-        title={qrModalCard ? `Order ${qrModalCard.order_number} • Token ${qrModalCard.token_code}` : ""}
+        title={qrModalCard ? `Order ${qrModalCard.order_number} • Token ${shortToken(qrModalCard.token_code)}` : ""}
       >
         {qrModalCard && (
           <div className="space-y-3 text-center">

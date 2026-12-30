@@ -434,9 +434,11 @@ def generate_receipt_pdf_bytes(
         draw_center(f"*** DUPLICATE COPY / REPRINT #{max(1, snap.get('reprint_count', 1))} ***", "Helvetica-Bold", 9.5, 5 * mm, colors.red)
     draw_sep()
 
+    from app.services.sequence_service import format_short_token
+
     draw_lr(f"ORDER NO: {snap['order_number']}", f"REC: {snap['receipt_number']}", "Helvetica-Bold", base_font_sz)
     draw_center("PICKUP TOKEN", "Helvetica-Bold", 8.5, 5.5 * mm)
-    draw_center(snap["pickup_token"], "Helvetica-Bold", 24 if paper_format == "a4" else 17, 8.5 * mm)
+    draw_center(format_short_token(snap["pickup_token"]), "Helvetica-Bold", 24 if paper_format == "a4" else 17, 8.5 * mm)
 
     qr_png = render_qr_png_bytes(snap["qr_payload"], box_size=8)
     qr_size = 34 * mm if paper_format == "a4" else (24 * mm if paper_format == "58mm" else 28 * mm)

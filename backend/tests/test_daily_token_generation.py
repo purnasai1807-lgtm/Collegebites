@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from uuid import UUID, uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
@@ -13,8 +14,20 @@ from sqlalchemy.orm import Session, sessionmaker
 from app.integrations.razorpay_client import razorpay_gateway
 from app.models.order import Order
 from app.models.payment import DailyTokenCounter, PickupToken
-from app.services import sequence_service
+from app.services import order_service, sequence_service
 from tests.conftest import TEST_DB_URL, TestingSessionLocal, login_as
+
+
+@pytest.fixture(autouse=True)
+def _force_canteen_open(monkeypatch):
+    """Keep tests deterministic regardless of wall-clock hour (e.g. midnight IST)."""
+    orig = order_service.compute_canteen_live_status
+
+    def _always_open(db, canteen, *args, **kwargs):
+        _is_open, crowd, eta, active = orig(db, canteen, *args, **kwargs)
+        return True, crowd, eta, active
+
+    monkeypatch.setattr(order_service, "compute_canteen_live_status", _always_open)
 
 
 def _main_dish(client: TestClient) -> tuple[str, str]:
@@ -305,3 +318,37 @@ def test_continuation_after_existing_3digit_tokens_same_day(client: TestClient, 
         _, seq, tok = sequence_service.allocate_daily_token(db, business_date=day)
         db.commit()
         assert (seq, tok) == (4, "CB-20261230-0004")
+
+
+def test_short_token_display_and_manual_short_pickup_verification(client: TestClient, clean_db_and_seed: Session):
+    assert sequence_service.format_short_token("CB-20261230-0001") == "0001"
+    assert sequence_service.format_short_token("CB-20261230-001") == "0001"
+    assert sequence_service.format_short_token("CB-20261230-9999") == "9999"
+    assert sequence_service.format_short_token("CB-20261230-10000") == "10000"
+    assert sequence_service.format_short_token("A001") == "A001"
+    assert sequence_service.format_short_token(None) == ""
+
+    student = login_as(client, "student@collegebites.edu", "Student@12345")
+    pickup = login_as(client, "pickup@collegebites.edu", "Staff@12345")
+    canteen_id, dish_id = _main_dish(client)
+    pending = _checkout_pending(client, student["headers"], canteen_id, dish_id, "dtok-short-verify")
+    verified = _verify_paid(client, student["headers"], pending)
+    short_code = sequence_service.format_short_token(verified["token_id"])
+    assert short_code == "0001"
+
+    # Pickup staff can verify by typing short "0001" OR "1"
+    r_short = client.post(
+        "/api/v1/pickup/verify",
+        headers=pickup["headers"],
+        json={"pickup_token": short_code, "canteen_id": canteen_id},
+    )
+    assert r_short.status_code == 200, r_short.text
+    assert r_short.json()["order_number"] == pending["order_number"]
+
+    r_num = client.post(
+        "/api/v1/pickup/verify",
+        headers=pickup["headers"],
+        json={"pickup_token": "1", "canteen_id": canteen_id},
+    )
+    assert r_num.status_code == 200, r_num.text
+    assert r_num.json()["order_number"] == pending["order_number"]

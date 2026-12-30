@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { MonitorOff, RotateCcw, ShoppingBag } from "lucide-react";
 import { api, getApiError } from "../../api/client";
+import { shortToken } from "../../utils/token";
 import type { Canteen, FoodItem, Order, ReceiptSnapshot } from "../../types";
 import { BrandLogo } from "../../components/branding/BrandLogo";
 import { ReceiptSlip } from "../../components/receipt/ReceiptSlip";
@@ -126,7 +127,7 @@ export const KioskPage: React.FC = () => {
           onVerified: async (confirmed) => {
             await fetchReceiptForOrder(confirmed);
             setPendingOrder(null);
-            pushToast(`Token ${confirmed.pickup_token_code || ""} ready! Printing slip.`, "success");
+            pushToast(`Token ${shortToken(confirmed.pickup_token_code)} ready! Printing slip.`, "success");
           },
           onError: (err) => pushToast(getApiError(err, "Payment verification failed"), "error"),
           onDismiss: () => pushToast("Kiosk payment cancelled. Tap Pay again to retry.", "info"),

@@ -19,6 +19,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { api, getApiError } from "../../api/client";
+import { shortToken } from "../../utils/token";
 import { useRealtimeSync } from "../../hooks/useRealtimeSync";
 import { useAppStore } from "../../store/useAppStore";
 import { useOfflineStore } from "../../store/useOfflineStore";
@@ -676,7 +677,7 @@ export const OrderTrackingPage: React.FC = () => {
                   {order.payment_status === "CONFIRMED" ? "Payment successful! Your order is confirmed." : "Pickup Token"}
                 </div>
                 <div className="text-3xl sm:text-4xl font-black tracking-wider font-mono">
-                  {order.token_id || order.pickup_token_code}
+                  {shortToken(order.token_id || order.pickup_token_code)}
                 </div>
                 {order.payment_status === "CONFIRMED" && (
                   <div className="mt-1 text-[11px] font-bold text-emerald-300">

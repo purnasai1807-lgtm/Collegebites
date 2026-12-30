@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Download, Eye, Lock, Receipt, RotateCcw, Search } from "lucide-react";
 import { api, getApiError } from "../../api/client";
+import { shortToken } from "../../utils/token";
 import { useAppStore } from "../../store/useAppStore";
 import { useOfflineStore } from "../../store/useOfflineStore";
 import { fetchWithOfflineCache } from "../../utils/offlineSync";
@@ -380,7 +381,7 @@ export const MyOrdersPage: React.FC = () => {
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-extrabold text-slate-900">{o.order_number}</span>
-                  {o.pickup_token_code && <Badge tone="default">Token {o.pickup_token_code}</Badge>}
+                  {o.pickup_token_code && <Badge tone="default">Token {shortToken(o.pickup_token_code)}</Badge>}
                   <Badge tone={o.status === "COMPLETED" || o.status === "READY" ? "green" : "blue"}>
                     Order: {o.status}
                   </Badge>

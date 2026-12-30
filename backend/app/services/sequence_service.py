@@ -50,6 +50,20 @@ def format_daily_token_id(business_date: date, token_number: int) -> str:
     return f"CB-{business_date.strftime('%Y%m%d')}-{token_number:04d}"
 
 
+def format_short_token(token_value: Optional[str]) -> str:
+    """Return short display token without CB-YYYYMMDD- prefix (e.g. 'CB-20261230-0001' -> '0001', '10000' -> '10000')."""
+    raw = (token_value or "").strip()
+    if not raw:
+        return ""
+    if raw.upper().startswith("CB-") and raw.count("-") >= 2:
+        parts = raw.split("-")
+        if len(parts) == 3 and len(parts[1]) == 8 and parts[1].isdigit() and parts[2].isdigit():
+            return f"{int(parts[2]):04d}"
+    if raw.isdigit():
+        return f"{int(raw):04d}"
+    return raw
+
+
 def _extract_trailing_int(identifier: Optional[str]) -> int:
     if not identifier or "-" not in identifier:
         return 0

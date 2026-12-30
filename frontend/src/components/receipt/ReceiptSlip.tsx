@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { Download, Printer, RefreshCw, Usb, Wifi } from "lucide-react";
 import { api, getApiError } from "../../api/client";
+import { shortToken } from "../../utils/token";
 import { useAppStore } from "../../store/useAppStore";
 import type { ReceiptSnapshot } from "../../types";
 import { BrandLogo } from "../branding/BrandLogo";
@@ -265,7 +266,7 @@ export const ReceiptSlip: React.FC<ReceiptSlipProps> = ({
 
         <div className="my-3 flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-slate-50 py-3">
           <div className="text-[11px] font-bold tracking-widest text-slate-500">PICKUP TOKEN</div>
-          <div className="my-1 text-4xl font-black tracking-wider text-slate-900">{receipt.pickup_token}</div>
+          <div className="my-1 text-4xl font-black tracking-wider text-slate-900">{shortToken(receipt.pickup_token)}</div>
           <div className="rounded-lg bg-white p-2.5 border border-slate-200">
             <QRCodeSVG
               value={receipt.qr_payload}

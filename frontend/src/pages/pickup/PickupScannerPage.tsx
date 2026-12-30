@@ -15,6 +15,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { api, getApiError } from "../../api/client";
+import { shortToken } from "../../utils/token";
 import { useRealtimeSync } from "../../hooks/useRealtimeSync";
 import { useAppStore } from "../../store/useAppStore";
 import { useOfflineStore } from "../../store/useOfflineStore";
@@ -643,9 +644,9 @@ export const PickupScannerPage: React.FC = () => {
               onChange={(e) => setManualInput(e.target.value)}
               placeholder={
                 verifyMode === "auto"
-                  ? "Scan with USB QR Scanner or type Token (A001) / Order (CB-...)"
+                  ? "Scan with USB QR Scanner or type Token (0001) / Order (CB-...)"
                   : verifyMode === "token"
-                  ? "Enter Pickup Token (e.g. A001)"
+                  ? "Enter Pickup Token (e.g. 0001)"
                   : verifyMode === "order"
                   ? "Enter Order Number (e.g. CB-20261207-000001)"
                   : verifyMode === "meal_plan"
@@ -900,7 +901,7 @@ export const PickupScannerPage: React.FC = () => {
                 }}
                 className="rounded-xl border border-emerald-300 bg-emerald-50 px-3 py-2 text-left hover:bg-emerald-100 transition"
               >
-                <div className="font-extrabold text-sm text-emerald-950">{t.token_code}</div>
+                <div className="font-extrabold text-sm text-emerald-950 font-mono">{shortToken(t.token_code)}</div>
                 <div className="text-[11px] text-emerald-700">{t.counter_name}</div>
               </button>
             ))}

@@ -13,6 +13,7 @@ import {
   Utensils,
 } from "lucide-react";
 import { api } from "../../api/client";
+import { shortToken } from "../../utils/token";
 import { useAppStore } from "../../store/useAppStore";
 import type { Order } from "../../types";
 import { BrandLogo } from "../../components/branding/BrandLogo";
@@ -152,7 +153,7 @@ export const StudentDashboardPage: React.FC = () => {
                 <div>
                   <div className="font-bold text-slate-900 flex items-center gap-2">
                     <span>{o.order_number}</span>
-                    {o.pickup_token_code && <Badge tone="green">Token {o.pickup_token_code}</Badge>}
+                    {o.pickup_token_code && <Badge tone="green">Token {shortToken(o.pickup_token_code)}</Badge>}
                     <Badge tone="blue">{o.status}</Badge>
                   </div>
                   <div className="text-slate-500 mt-0.5">{o.canteen_name}</div>
@@ -192,7 +193,7 @@ export const StudentDashboardPage: React.FC = () => {
                       </Link>
                     </td>
                     <td className="py-2 pr-3 font-mono text-emerald-700 font-semibold">
-                      {o.pickup_token_code || "—"}
+                      {shortToken(o.pickup_token_code) || "—"}
                     </td>
                     <td className="py-2 pr-3 uppercase text-[11px] text-slate-600">{o.payment_method}</td>
                     <td className="py-2 pr-3">

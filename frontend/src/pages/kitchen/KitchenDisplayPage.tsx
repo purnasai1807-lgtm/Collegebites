@@ -4,6 +4,7 @@ import { Html5Qrcode, Html5QrcodeSupportedFormats } from "html5-qrcode";
 import { QRCodeSVG } from "qrcode.react";
 import { AlertTriangle, Camera, CheckCircle2, Clock, Printer, QrCode, Search, Star, Trash2, Volume2, VolumeX, XCircle } from "lucide-react";
 import { api, getApiError } from "../../api/client";
+import { shortToken } from "../../utils/token";
 import { useRealtimeSync } from "../../hooks/useRealtimeSync";
 import { useAppStore } from "../../store/useAppStore";
 import { useOfflineStore } from "../../store/useOfflineStore";
@@ -736,7 +737,7 @@ export const KitchenDisplayPage: React.FC = () => {
                         <div>
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="text-3xl font-black tracking-tight text-slate-900 font-mono">
-                              {o.pickup_token_code || o.order_number}
+                              {shortToken(o.pickup_token_code) || o.order_number}
                             </span>
                             {isDelayedOrder ? (
                               <Badge tone="red">DELAYED</Badge>
@@ -904,7 +905,7 @@ export const KitchenDisplayPage: React.FC = () => {
                       <div>
                         <div className="flex items-center gap-1.5">
                           <span className="text-2xl font-black font-mono text-slate-900">
-                            {o.pickup_token_code || o.order_number}
+                            {shortToken(o.pickup_token_code) || o.order_number}
                           </span>
                           <Badge tone="green">READY</Badge>
                         </div>
@@ -936,7 +937,7 @@ export const KitchenDisplayPage: React.FC = () => {
       <Modal
         open={Boolean(delayModalOrder)}
         onClose={() => setDelayModalOrder(null)}
-        title={`Report Delay • ${delayModalOrder?.pickup_token_code}`}
+        title={`Report Delay • ${shortToken(delayModalOrder?.pickup_token_code)}`}
       >
         <form onSubmit={submitDelay} className="space-y-4">
           <div>
@@ -957,7 +958,7 @@ export const KitchenDisplayPage: React.FC = () => {
       <Modal
         open={Boolean(assignOrderTarget)}
         onClose={() => setAssignOrderTarget(null)}
-        title={`Assign Station / Chef • ${assignOrderTarget?.pickup_token_code || ""}`}
+        title={`Assign Station / Chef • ${shortToken(assignOrderTarget?.pickup_token_code)}`}
       >
         {assignOrderTarget && (
           <div className="space-y-4 text-xs">
@@ -1255,7 +1256,7 @@ export const KitchenDisplayPage: React.FC = () => {
 
       <InputPromptModal
         open={Boolean(rejectOrderTarget)}
-        title={`Reject Order • ${rejectOrderTarget?.pickup_token_code || rejectOrderTarget?.order_number || ""}`}
+        title={`Reject Order • ${shortToken(rejectOrderTarget?.pickup_token_code) || rejectOrderTarget?.order_number || ""}`}
         label="Rejection Reason (payment records remain retained per college policy)"
         defaultValue="Ingredient unavailable"
         placeholder="Reason for rejecting order"
@@ -1267,7 +1268,7 @@ export const KitchenDisplayPage: React.FC = () => {
           setBusy(true);
           try {
             await api.post(`/kitchen/orders/${rejectOrderTarget.id}/reject`, { reason });
-            pushToast(`Order ${rejectOrderTarget.pickup_token_code || rejectOrderTarget.order_number} rejected`, "info");
+            pushToast(`Order ${shortToken(rejectOrderTarget.pickup_token_code) || rejectOrderTarget.order_number} rejected`, "info");
             setRejectOrderTarget(null);
             refetch();
           } catch (err) {

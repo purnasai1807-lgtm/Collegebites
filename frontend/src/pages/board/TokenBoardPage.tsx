@@ -8,6 +8,7 @@ import { useAppStore } from "../../store/useAppStore";
 import { isNetworkOfflineError, readOfflineCache, saveOfflineCache } from "../../utils/offlineSync";
 import type { Canteen, PublicBoardTokenItem, PublicPickupBoardResponse } from "../../types";
 import { playOrderAlertChime } from "../../utils/notifications";
+import { shortToken } from "../../utils/token";
 import { BrandLogo } from "../../components/branding/BrandLogo";
 import { Button, Select } from "../../components/ui/Primitives";
 import { RealtimeStatusBadge } from "../../components/ui/RealtimeStatusBadge";
@@ -15,7 +16,7 @@ import { RealtimeStatusBadge } from "../../components/ui/RealtimeStatusBadge";
 const ReadyTokenTile = memo(({ t }: { t: PublicBoardTokenItem }) => (
   <div className="flex flex-col items-center justify-center rounded-2xl border-2 border-emerald-400/70 bg-emerald-900/65 px-5 py-6 text-center shadow-lg">
     <div className="text-5xl md:text-6xl xl:text-7xl font-black tracking-wider text-white font-mono">
-      {t.token_code}
+      {shortToken(t.token_code)}
     </div>
     <div className="mt-2 rounded-full bg-emerald-400/20 px-3 py-0.5 text-xs font-extrabold uppercase tracking-wider text-emerald-200">
       READY FOR PICKUP
@@ -25,14 +26,14 @@ const ReadyTokenTile = memo(({ t }: { t: PublicBoardTokenItem }) => (
 
 const PreparingTokenPill = memo(({ t }: { t: PublicBoardTokenItem }) => (
   <div className="rounded-xl border border-amber-500/30 bg-slate-800/90 px-3 py-2.5 text-center">
-    <div className="text-2xl md:text-3xl font-black tracking-wider text-white font-mono">{t.token_code}</div>
+    <div className="text-2xl md:text-3xl font-black tracking-wider text-white font-mono">{shortToken(t.token_code)}</div>
     <div className="mt-0.5 truncate text-[11px] font-semibold text-amber-300/90">{t.counter_name}</div>
   </div>
 ));
 
 const CollectedTokenPill = memo(({ t }: { t: PublicBoardTokenItem }) => (
   <div className="rounded-xl border border-slate-800 bg-slate-800/60 px-3 py-2 text-center">
-    <div className="text-xl md:text-2xl font-black font-mono text-slate-300">{t.token_code}</div>
+    <div className="text-xl md:text-2xl font-black font-mono text-slate-300">{shortToken(t.token_code)}</div>
     <div className="truncate text-[10px] text-slate-400 mt-0.5">{t.counter_name}</div>
   </div>
 ));
@@ -164,12 +165,13 @@ export const TokenBoardPage: React.FC = () => {
       const announceKey = `${t.counter_code}:${t.token_code}`;
       if (!announcedTokens.current.has(announceKey)) {
         announcedTokens.current.add(announceKey);
-        setLatestReadyBanner(`NOW READY • Token ${t.token_code} at ${t.counter_name}`);
+        const displayTok = shortToken(t.token_code);
+        setLatestReadyBanner(`NOW READY • Token ${displayTok} at ${t.counter_name}`);
         if (voiceEnabled) {
           playOrderAlertChime(true);
           if ("speechSynthesis" in window) {
             const utter = new SpeechSynthesisUtterance(
-              `Token ${t.token_code.split("").join(" ")} is ready for pickup at ${t.counter_name}`
+              `Token ${displayTok.split("").join(" ")} is ready for pickup at ${t.counter_name}`
             );
             window.speechSynthesis.speak(utter);
           }
