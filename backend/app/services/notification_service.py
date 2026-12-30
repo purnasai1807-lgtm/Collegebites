@@ -114,7 +114,9 @@ def _record_delivery(
 
 
 def _safe_send_email(to_email: str, subject: str, body: str) -> tuple[str, str]:
-    """Return strict delivery status ('sent' | 'pending' | 'failed') + detail."""
+    """Return strict delivery status ('sent' | 'pending' | 'failed' | 'skipped') + detail."""
+    if settings.EMAIL_OTP_ONLY:
+        return "skipped", "email_otp_only_mode"
     try:
         ok, reason = send_email(to_email, subject, body)
         if not ok:
@@ -431,7 +433,7 @@ def _dispatch_user_notifications(
         email_provider_name = resolve_email_provider() or "smtp"
         delivery_errors: dict[str, str] = {}
         user = db.get(User, order.customer_id)
-        if user and user.email and (not pref or pref.email_enabled):
+        if not settings.EMAIL_OTP_ONLY and user and user.email and (not pref or pref.email_enabled):
             st, reason = _safe_send_email(user.email, title, msg)
             _record_delivery(
                 db,
@@ -541,7 +543,7 @@ def _dispatch_user_notifications(
             any_failed = any_failed or st == "failed"
             if st == "failed":
                 delivery_errors["sms"] = reason
-        if getattr(order, "guest_email", None):
+        if not settings.EMAIL_OTP_ONLY and getattr(order, "guest_email", None):
             st, reason = _safe_send_email(order.guest_email, title, msg)
             _record_delivery(
                 db,
@@ -1373,6 +1375,8 @@ def retry_failed_notification(
         retried += 1
         d.attempt_count += 1
         if d.channel == "email" and target_email:
+            if settings.EMAIL_OTP_ONLY:
+                continue
             st, reason = _safe_send_email(target_email, notif.title, notif.message)
         elif d.channel in ("sms", "whatsapp") and target_phone:
             st, reason = _safe_send_sms(target_phone, notif.message, d.channel)

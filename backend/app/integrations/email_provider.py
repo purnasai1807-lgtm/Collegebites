@@ -435,7 +435,9 @@ def send_security_notification_email(
     message: str,
     detail_lines: Optional[list[str]] = None,
 ) -> tuple[bool, str]:
-    """Send a CollegeBites security notification email."""
+    """Send a CollegeBites security notification email (suppressed when EMAIL_OTP_ONLY=True)."""
+    if settings.EMAIL_OTP_ONLY:
+        return False, "email_otp_only_mode"
     subject, text_body, html_body = render_security_notification_template(title, message, detail_lines)
     return send_email(to_email, subject, text_body, html_body=html_body)
 

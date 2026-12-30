@@ -117,6 +117,7 @@ class Settings(BaseSettings):
 
     EMAIL_PROVIDER: str = ""
     EMAIL_FAILOVER_ENABLED: bool = True
+    EMAIL_OTP_ONLY: bool = True
     BREVO_API_KEY: str = ""
     BREVO_SENDER_EMAIL: str = ""
     BREVO_SENDER_NAME: str = "CollegeBites"

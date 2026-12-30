@@ -13,6 +13,10 @@ from app.workers.celery_app import celery_app
 def dispatch_notification_task(self, channel: str, target: str, subject: str, body: str) -> dict:
     try:
         if channel == "email":
+            from app.core.config import settings
+
+            if settings.EMAIL_OTP_ONLY:
+                return {"ok": False, "status": "email_otp_only_mode"}
             ok, status = send_email(target, subject, body)
         elif channel in ("sms", "whatsapp"):
             ok, status = send_sms_or_whatsapp(target, body, channel=channel)

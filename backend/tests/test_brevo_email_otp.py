@@ -336,9 +336,16 @@ def test_password_reset_enumeration_safety_and_session_revocation(client, brevo_
     assert client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {old_access}"}).status_code == 401
     assert client.post("/api/v1/auth/refresh", json={"refresh_token": old_refresh}).status_code == 401
 
-    # Security notification email was dispatched after reset
-    assert len(brevo_configured) == 2
-    assert "Security Notice" in brevo_configured[1]["json"]["subject"]
+    # With EMAIL_OTP_ONLY=True (default), ONLY the 6-digit OTP email is sent — no security notice or token/receipt email
+    assert len(brevo_configured) == 1
+    from app.integrations.email_provider import send_security_notification_email
+    from app.services.notification_service import _safe_send_email
+
+    ok_sec, reason_sec = send_security_notification_email(email, "Test", "Should be skipped")
+    assert ok_sec is False and reason_sec == "email_otp_only_mode"
+    st_notif, reason_notif = _safe_send_email(email, "Order Confirmed", "Token 0001 receipt")
+    assert st_notif == "skipped" and reason_notif == "email_otp_only_mode"
+    assert len(brevo_configured) == 1
 
 
 def test_brevo_api_failure_returns_502_and_invalidates_otp(client, brevo_configured, monkeypatch):

@@ -71,3 +71,5 @@ services:
         value: "150"
       - key: EMAIL_FAILOVER_ENABLED
         value: "true"
+      - key: EMAIL_OTP_ONLY
+        value: "true"
