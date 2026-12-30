@@ -549,6 +549,23 @@ def try_deduct_stock_for_order_atomic(
                         if (upd_res.rowcount or 0) != 1:
                             raise _InsufficientStockError(SOLD_OUT_MESSAGE)
                         db.refresh(food, attribute_names=["available_portions"])
+                        if food.available_portions == 0 and food.is_available:
+                            food.is_available = False
+                            try:
+                                from app.models.campus_ops import MenuAvailabilityEvent
+
+                                db.add(
+                                    MenuAvailabilityEvent(
+                                        canteen_id=order.canteen_id,
+                                        food_item_id=food.id,
+                                        previous_available=True,
+                                        new_available=False,
+                                        reason_type="stock_auto",
+                                        reason_detail=f"Automatic pause: {food.name} reached 0 available portions",
+                                    )
+                                )
+                            except Exception:
+                                pass
                         changed_portion_foods.append(
                             {
                                 "food_item_id": str(food.id),

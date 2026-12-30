@@ -519,3 +519,50 @@ def test_kitchen_rejection_auto_refund_vs_customer_cancel_no_refund_and_pos_reve
 
     # 4. Wallet has no withdrawal endpoint
     assert client.post("/api/v1/wallet/withdraw", headers=s1["headers"], json={"amount": "10.00"}).status_code in (404, 405)
+
+
+def test_zero_stock_auto_marks_unavailable_and_replenish_restores(client: TestClient):
+    admin = login_as(client, "admin@collegebites.edu", "Admin@12345")
+    s1 = login_as(client, "student@collegebites.edu", "Student@12345")
+    cid, item = _setup_single_portion_item(client, admin["headers"], portions=1, price="50.00")
+
+    # Purchase the last portion -> stock hits 0 AND is_available becomes False automatically
+    ord_data = _checkout_order_api(client, s1["headers"], cid, [{"food_item_id": item["id"], "quantity": 1}]).json()
+    sig = razorpay_gateway.compute_test_payment_signature(
+        razorpay_order_id=ord_data["razorpay_order_id"], razorpay_payment_id="pay_zero_auto"
+    )
+    res = client.post(
+        "/api/v1/payments/razorpay/verify",
+        headers=s1["headers"],
+        json={
+            "order_id": ord_data["id"],
+            "razorpay_order_id": ord_data["razorpay_order_id"],
+            "razorpay_payment_id": "pay_zero_auto",
+            "razorpay_signature": sig,
+        },
+    )
+    assert res.status_code == 200 and res.json()["status"] == "PLACED"
+
+    item_after = client.get(f"/api/v1/menus/items/{item['id']}").json()
+    assert item_after["available_portions"] == 0
+    assert item_after["is_available"] is False
+    assert item_after["is_available_to_order"] is False
+
+    # Cannot manually mark available while quantity is still 0
+    bad_enable = client.patch(
+        f"/api/v1/menus/items/{item['id']}",
+        headers=admin["headers"],
+        json={"is_available": True},
+    )
+    assert bad_enable.status_code == 400
+
+    # Replenishing from 0 -> 10 automatically restores availability
+    restock = client.patch(
+        f"/api/v1/menus/items/{item['id']}",
+        headers=admin["headers"],
+        json={"available_portions": 10},
+    )
+    assert restock.status_code == 200
+    assert restock.json()["available_portions"] == 10
+    assert restock.json()["is_available"] is True
+    assert restock.json()["is_available_to_order"] is True

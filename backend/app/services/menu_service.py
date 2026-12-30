@@ -487,6 +487,8 @@ def create_food_item(db: Session, payload: FoodItemCreate, actor_user_id: UUID) 
 
     data = payload.model_dump(exclude={"image_url", "variants", "addon_ids", "allergen_names"})
     data["tax_rate_percent"] = Decimal("0.00")
+    if data.get("available_portions") == 0:
+        data["is_available"] = False
     item = FoodItem(**data)
     db.add(item)
     db.flush()
@@ -546,8 +548,27 @@ def update_food_item(db: Session, item_id: UUID, payload: FoodItemUpdate, actor_
     updates = payload.model_dump(exclude_unset=True, exclude={"image_url", "addon_ids", "allergen_names"})
     if "tax_rate_percent" in updates:
         updates["tax_rate_percent"] = Decimal("0.00")
+    prev_portions = item.available_portions
+    next_portions = updates["available_portions"] if "available_portions" in updates else prev_portions
+    if updates.get("is_available") is True and next_portions == 0:
+        raise HTTPException(
+            status_code=400,
+            detail="Cannot mark item available while available quantity is 0. Replenish stock first.",
+        )
     for k, v in updates.items():
         setattr(item, k, v)
+    if "available_portions" in updates:
+        if next_portions == 0:
+            item.is_available = False
+        elif (
+            prev_portions == 0
+            and next_portions is not None
+            and next_portions > 0
+            and "is_available" not in updates
+            and not item.insufficient_ingredients
+            and not item.pending_restore_approval
+        ):
+            item.is_available = True
     if payload.is_available is True and not item.insufficient_ingredients:
         item.pending_restore_approval = False
         pending_reqs = db.scalars(

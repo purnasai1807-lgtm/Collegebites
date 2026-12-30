@@ -79,7 +79,7 @@ export const InventoryPage: React.FC = () => {
     enabled: Boolean(activeId),
     ssePath: activeId ? `/realtime/staff/orders/stream?canteen_id=${activeId}` : undefined,
     wsPath: activeId ? `/ws/kitchen/${activeId}` : undefined,
-    queryKeys: [["inv-dashboard"], ["inv-alerts"]],
+    queryKeys: [["inv-dashboard"], ["inv-alerts"], ["inv-menu"]],
   });
 
   const { data: dashboard, refetch: refetchDashboard, isError: dashError } = useQuery<any>({
@@ -266,13 +266,17 @@ export const InventoryPage: React.FC = () => {
   const [newFoodDesc, setNewFoodDesc] = useState("");
   const [newFoodPrice, setNewFoodPrice] = useState("");
   const [newFoodPrepMins, setNewFoodPrepMins] = useState("10");
+  const [newFoodPortions, setNewFoodPortions] = useState("");
   const [newFoodVeg, setNewFoodVeg] = useState(true);
+  const [foodStockFilter, setFoodStockFilter] = useState<"all" | "in_stock" | "low_stock" | "out_of_stock" | "untracked">("all");
+  const [foodPortionDrafts, setFoodPortionDrafts] = useState<Record<string, string>>({});
   const [editFood, setEditFood] = useState<any | null>(null);
   const [editFoodName, setEditFoodName] = useState("");
   const [editFoodCatId, setEditFoodCatId] = useState("");
   const [editFoodStationId, setEditFoodStationId] = useState("");
   const [editFoodDesc, setEditFoodDesc] = useState("");
   const [editFoodPrepMins, setEditFoodPrepMins] = useState("10");
+  const [editFoodPortions, setEditFoodPortions] = useState("");
   const [editFoodVeg, setEditFoodVeg] = useState(true);
   const [editFoodAvail, setEditFoodAvail] = useState(true);
   const [editFoodActive, setEditFoodActive] = useState(true);
@@ -1468,7 +1472,29 @@ export const InventoryPage: React.FC = () => {
       )}
 
       {/* Customer-Facing Menu Management (Add Items, Categories, Images & Availability; Selling Prices Approval-Gated) */}
-      {showBlock("menu") && (
+      {showBlock("menu") && (() => {
+        const LOW_STOCK_THRESHOLD = 5;
+        const getFoodStockState = (m: any): "in_stock" | "low_stock" | "out_of_stock" | "untracked" => {
+          const p = m.available_portions;
+          if (!m.is_active || !m.is_available || m.insufficient_ingredients || (p !== null && p !== undefined && p <= 0)) {
+            return "out_of_stock";
+          }
+          if (p === null || p === undefined) return "untracked";
+          if (p <= LOW_STOCK_THRESHOLD) return "low_stock";
+          return "in_stock";
+        };
+        const stockCounts = menuItems.reduce(
+          (acc, m) => {
+            acc[getFoodStockState(m)] += 1;
+            return acc;
+          },
+          { in_stock: 0, low_stock: 0, out_of_stock: 0, untracked: 0 }
+        );
+        const filteredMenuItems =
+          foodStockFilter === "all"
+            ? menuItems
+            : menuItems.filter((m) => getFoodStockState(m) === foodStockFilter);
+        return (
         <div className="grid gap-6 lg:grid-cols-3">
           <Card className="p-5 lg:col-span-2 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1476,6 +1502,25 @@ export const InventoryPage: React.FC = () => {
                 <BrandLogo size="xs" />
                 <h2 className="font-bold text-slate-900">Customer Menu Catalog ({menuItems.length})</h2>
               </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge tone="green">In Stock: {stockCounts.in_stock}</Badge>
+                <Badge tone="amber">Low Stock: {stockCounts.low_stock}</Badge>
+                <Badge tone="red">Out of Stock: {stockCounts.out_of_stock}</Badge>
+                {stockCounts.untracked > 0 && <Badge tone="slate">Untracked: {stockCounts.untracked}</Badge>}
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Select
+                value={foodStockFilter}
+                onChange={(e) => setFoodStockFilter(e.target.value as any)}
+                className="w-48 text-xs"
+              >
+                <option value="all">All Stock States ({menuItems.length})</option>
+                <option value="in_stock">In Stock ({stockCounts.in_stock})</option>
+                <option value="low_stock">Low Stock ≤ {LOW_STOCK_THRESHOLD} ({stockCounts.low_stock})</option>
+                <option value="out_of_stock">Out of Stock ({stockCounts.out_of_stock})</option>
+                <option value="untracked">Untracked ({stockCounts.untracked})</option>
+              </Select>
               <Badge tone="amber">Selling Price Changes Approval-Gated</Badge>
             </div>
             <div className="overflow-x-auto">
@@ -1484,20 +1529,31 @@ export const InventoryPage: React.FC = () => {
                   <tr>
                     <th className="p-2">Dish</th>
                     <th className="p-2">Category</th>
-                    <th className="p-2">Live Selling Price</th>
+                    <th className="p-2">Price</th>
+                    <th className="p-2">Available Qty</th>
                     <th className="p-2">Status</th>
                     <th className="p-2">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {menuItems.length === 0 ? (
+                  {filteredMenuItems.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="p-4 text-center text-slate-500">
-                        No food items configured for this canteen yet.
+                      <td colSpan={6} className="p-4 text-center text-slate-500">
+                        {menuItems.length === 0
+                          ? "No food items configured for this canteen yet."
+                          : "No food items match the selected stock status filter."}
                       </td>
                     </tr>
                   ) : (
-                    menuItems.map((m) => (
+                    filteredMenuItems.map((m) => {
+                      const stockState = getFoodStockState(m);
+                      const draftVal =
+                        foodPortionDrafts[m.id] !== undefined
+                          ? foodPortionDrafts[m.id]
+                          : m.available_portions != null
+                          ? String(m.available_portions)
+                          : "";
+                      return (
                       <tr key={m.id}>
                         <td className="p-2">
                           <div className="flex items-center gap-2">
@@ -1523,13 +1579,92 @@ export const InventoryPage: React.FC = () => {
                         <td className="p-2">{m.category_name || "—"}</td>
                         <td className="p-2 font-extrabold text-slate-900">₹{m.base_price}</td>
                         <td className="p-2">
-                          <Badge tone={m.is_active && m.is_available ? "green" : m.pending_restore_approval ? "amber" : "red"}>
+                          <div className="inline-flex items-center gap-1">
+                            <Input
+                              type="number"
+                              min={0}
+                              placeholder="∞"
+                              value={draftVal}
+                              onChange={(e) =>
+                                setFoodPortionDrafts((prev) => ({ ...prev, [m.id]: e.target.value }))
+                              }
+                              className="h-7 w-16 px-2 text-xs font-mono"
+                              aria-label={`Available quantity for ${m.name}`}
+                            />
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              onClick={async () => {
+                                const raw = draftVal.trim();
+                                const parsed = raw === "" ? null : Number(raw);
+                                if (parsed !== null && (!Number.isInteger(parsed) || parsed < 0)) {
+                                  pushToast("Quantity must be a whole number >= 0, or blank for untracked.", "error");
+                                  return;
+                                }
+                                try {
+                                  await api.patch(`/menus/items/${m.id}`, { available_portions: parsed });
+                                  pushToast(
+                                    parsed === null
+                                      ? `${m.name} set to untracked`
+                                      : parsed === 0
+                                      ? `${m.name} set to 0 (Out of Stock)`
+                                      : `${m.name} stock updated to ${parsed}`,
+                                    "success"
+                                  );
+                                  refreshAll();
+                                } catch (err) {
+                                  pushToast(getApiError(err), "error");
+                                }
+                              }}
+                            >
+                              Set
+                            </Button>
+                            {m.available_portions != null && (
+                              <button
+                                type="button"
+                                className="text-[10px] font-bold text-slate-500 hover:text-slate-800 px-1"
+                                onClick={async () => {
+                                  try {
+                                    await api.patch(`/menus/items/${m.id}`, { available_portions: null });
+                                    setFoodPortionDrafts((prev) => ({ ...prev, [m.id]: "" }));
+                                    pushToast(`${m.name} cleared to untracked`, "info");
+                                    refreshAll();
+                                  } catch (err) {
+                                    pushToast(getApiError(err), "error");
+                                  }
+                                }}
+                              >
+                                Clear
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                        <td className="p-2">
+                          <Badge
+                            tone={
+                              !m.is_active
+                                ? "slate"
+                                : m.pending_restore_approval
+                                ? "amber"
+                                : stockState === "in_stock"
+                                ? "green"
+                                : stockState === "low_stock"
+                                ? "amber"
+                                : stockState === "untracked"
+                                ? "slate"
+                                : "red"
+                            }
+                          >
                             {!m.is_active
                               ? "Archived"
                               : m.pending_restore_approval
                               ? "Awaiting Mgr Approval"
-                              : m.is_available
-                              ? "Available"
+                              : stockState === "in_stock"
+                              ? "In Stock"
+                              : stockState === "low_stock"
+                              ? `Low Stock (${m.available_portions})`
+                              : stockState === "untracked"
+                              ? "Untracked"
                               : "Out of Stock"}
                           </Badge>
                         </td>
@@ -1545,6 +1680,9 @@ export const InventoryPage: React.FC = () => {
                                 setEditFoodStationId(m.station_id || "");
                                 setEditFoodDesc(m.description || "");
                                 setEditFoodPrepMins(String(m.prep_time_minutes || 10));
+                                setEditFoodPortions(
+                                  m.available_portions != null ? String(m.available_portions) : ""
+                                );
                                 setEditFoodVeg(Boolean(m.is_veg));
                                 setEditFoodAvail(Boolean(m.is_available));
                                 setEditFoodActive(Boolean(m.is_active));
@@ -1584,7 +1722,15 @@ export const InventoryPage: React.FC = () => {
                             <Button
                               size="sm"
                               variant="ghost"
-                              disabled={!canApproveSellingPrice && Boolean(m.pending_restore_approval)}
+                              disabled={
+                                (!canApproveSellingPrice && Boolean(m.pending_restore_approval)) ||
+                                (!m.is_available && m.available_portions === 0)
+                              }
+                              title={
+                                !m.is_available && m.available_portions === 0
+                                  ? "Replenish stock above 0 to enable ordering"
+                                  : undefined
+                              }
                               onClick={async () => {
                                 try {
                                   await api.patch(`/menus/items/${m.id}`, { is_available: !m.is_available });
@@ -1609,7 +1755,8 @@ export const InventoryPage: React.FC = () => {
                           </div>
                         </td>
                       </tr>
-                    ))
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -1690,6 +1837,13 @@ export const InventoryPage: React.FC = () => {
                   placeholder="Prep mins"
                 />
               </div>
+              <Input
+                type="number"
+                min="0"
+                value={newFoodPortions}
+                onChange={(e) => setNewFoodPortions(e.target.value)}
+                placeholder="Available Qty (blank = untracked, 0 = Out of Stock)"
+              />
               <label className="flex items-center gap-2 font-semibold text-slate-700">
                 <input type="checkbox" checked={newFoodVeg} onChange={(e) => setNewFoodVeg(e.target.checked)} />
                 Vegetarian Dish
@@ -1700,6 +1854,12 @@ export const InventoryPage: React.FC = () => {
                 onClick={async () => {
                   const catId = newFoodCatId || foodCategories[0]?.id;
                   if (!catId) return;
+                  const rawPortions = newFoodPortions.trim();
+                  const parsedPortions = rawPortions === "" ? null : Number(rawPortions);
+                  if (parsedPortions !== null && (!Number.isInteger(parsedPortions) || parsedPortions < 0)) {
+                    pushToast("Available quantity must be a whole number >= 0, or blank for untracked.", "error");
+                    return;
+                  }
                   const slug = `${newFoodName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")}-${Date.now().toString().slice(-4)}`;
                   try {
                     await api.post("/menus/items", {
@@ -1711,11 +1871,13 @@ export const InventoryPage: React.FC = () => {
                       description: newFoodDesc.trim() || null,
                       base_price: newFoodPrice,
                       prep_time_minutes: Number(newFoodPrepMins) || 10,
+                      available_portions: parsedPortions,
                       is_veg: newFoodVeg,
                     });
                     setNewFoodName("");
                     setNewFoodDesc("");
                     setNewFoodPrice("");
+                    setNewFoodPortions("");
                     pushToast("Food item added to customer menu", "success");
                     refreshAll();
                   } catch (err) {
@@ -1728,7 +1890,8 @@ export const InventoryPage: React.FC = () => {
             </div>
           </Card>
         </div>
-      )}
+        );
+      })()}
 
       {/* Edit Menu Item Modal (Non-Price Fields; Selling Price Redirects to Approval Workflow) */}
       <Modal
@@ -1756,6 +1919,18 @@ export const InventoryPage: React.FC = () => {
                 <label className="font-bold text-slate-600 block mb-1">Prep Time (mins)</label>
                 <Input type="number" min={1} max={180} value={editFoodPrepMins} onChange={(e) => setEditFoodPrepMins(e.target.value)} />
               </div>
+            </div>
+            <div>
+              <label className="font-bold text-slate-600 block mb-1">
+                Available Quantity (blank = untracked, 0 = Out of Stock)
+              </label>
+              <Input
+                type="number"
+                min={0}
+                value={editFoodPortions}
+                onChange={(e) => setEditFoodPortions(e.target.value)}
+                placeholder="∞ (untracked)"
+              />
             </div>
             <div>
               <label className="font-bold text-slate-600 block mb-1">Description</label>
@@ -1808,6 +1983,12 @@ export const InventoryPage: React.FC = () => {
               <Button
                 size="sm"
                 onClick={async () => {
+                  const rawP = editFoodPortions.trim();
+                  const parsedP = rawP === "" ? null : Number(rawP);
+                  if (parsedP !== null && (!Number.isInteger(parsedP) || parsedP < 0)) {
+                    pushToast("Available quantity must be a whole number >= 0, or blank for untracked.", "error");
+                    return;
+                  }
                   try {
                     await api.patch(`/menus/items/${editFood.id}`, {
                       name: editFoodName.trim(),
@@ -1815,8 +1996,9 @@ export const InventoryPage: React.FC = () => {
                       station_id: editFoodStationId || null,
                       description: editFoodDesc.trim() || null,
                       prep_time_minutes: Number(editFoodPrepMins) || 10,
+                      available_portions: parsedP,
                       is_veg: editFoodVeg,
-                      is_available: editFoodAvail,
+                      is_available: parsedP === 0 ? false : editFoodAvail,
                       is_active: editFoodActive,
                     });
                     setEditFood(null);
