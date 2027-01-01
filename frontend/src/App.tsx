@@ -205,6 +205,24 @@ const RequireRole: React.FC<{ allowed: string[]; children: React.ReactNode; port
 };
 
 export function App() {
+  React.useEffect(() => {
+    const win = window as Window & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    const prefetch = () => {
+      void import("./pages/customer/CheckoutPage");
+      void import("./pages/auth/AuthPage");
+      void import("./pages/customer/MyOrdersPage");
+    };
+    if (typeof win.requestIdleCallback === "function") {
+      const id = win.requestIdleCallback(prefetch, { timeout: 4000 });
+      return () => win.cancelIdleCallback?.(id);
+    }
+    const t = window.setTimeout(prefetch, 2500);
+    return () => window.clearTimeout(t);
+  }, []);
+
   return (
     <ErrorBoundary>
       <QueryClientProvider client={queryClient}>

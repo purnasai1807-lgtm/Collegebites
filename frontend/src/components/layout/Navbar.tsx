@@ -27,7 +27,7 @@ import type { LucideIcon } from "lucide-react";
 import { api, getApiError } from "../../api/client";
 import { useRealtimeSync } from "../../hooks/useRealtimeSync";
 import { useAppStore } from "../../store/useAppStore";
-import { fetchWithOfflineCache } from "../../utils/offlineSync";
+import { fetchWithOfflineCache, readOfflineSeed } from "../../utils/offlineSync";
 import type { Canteen, CartSummary, CollegeSettings } from "../../types";
 import { enableBrowserPushNotifications, playOrderAlertChime, showBrowserNotification } from "../../utils/notifications";
 import { usePwaInstall } from "../../utils/pwa";
@@ -155,15 +155,21 @@ const NavbarContent: React.FC = () => {
     },
   });
 
+  const collegeSeed = readOfflineSeed<CollegeSettings>("college:settings");
   const { data: college } = useQuery<CollegeSettings>({
     queryKey: ["college-settings"],
     staleTime: 300_000,
+    initialData: collegeSeed?.data,
+    initialDataUpdatedAt: collegeSeed?.updatedAt,
     queryFn: () => fetchWithOfflineCache("college:settings", async () => (await api.get("/canteens/college")).data),
   });
 
+  const canteensSeed = readOfflineSeed<Canteen[]>("canteens");
   const { data: rawCanteens = [] } = useQuery<Canteen[]>({
     queryKey: ["canteens"],
-    staleTime: 15_000,
+    staleTime: 30_000,
+    initialData: canteensSeed?.data,
+    initialDataUpdatedAt: canteensSeed?.updatedAt,
     queryFn: () =>
       fetchWithOfflineCache("canteens", async () => {
         const data = (await api.get("/canteens")).data;
@@ -180,7 +186,7 @@ const NavbarContent: React.FC = () => {
   const { data: cart } = useQuery<CartSummary>({
     queryKey: ["cart", activeCanteen?.id],
     enabled: Boolean(activeCanteen?.id) && !isStaffOrAuthRoute,
-    staleTime: 15_000,
+    staleTime: 60_000,
     queryFn: async () => (await api.get(`/carts?canteen_id=${activeCanteen!.id}`)).data,
   });
 

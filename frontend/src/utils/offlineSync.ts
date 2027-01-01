@@ -114,6 +114,21 @@ export function readOfflineCache<T>(key: string): { cachedAt: string; data: T } 
   }
 }
 
+/**
+ * Return cached read-only snapshot suitable for React Query `initialData` + `initialDataUpdatedAt`
+ * so returning visitors see the menu instantaneously (~0ms) while refreshing in the background.
+ */
+export function readOfflineSeed<T>(
+  key: string,
+  maxAgeMs = 24 * 60 * 60 * 1000
+): { data: T; updatedAt: number } | undefined {
+  const cached = readOfflineCache<T>(key);
+  if (!cached) return undefined;
+  const ts = cached.cachedAt ? Date.parse(cached.cachedAt) : NaN;
+  if (!Number.isFinite(ts) || Date.now() - ts > maxAgeMs) return undefined;
+  return { data: cached.data, updatedAt: ts };
+}
+
 export function clearAllOfflineCache(): void {
   if (typeof localStorage === "undefined") return;
   const toDelete: string[] = [];

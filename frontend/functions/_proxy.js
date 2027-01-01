@@ -1,22 +1,54 @@
 const DEFAULT_BACKEND_ORIGIN = "https://collegebites-api.onrender.com";
 
-function isPublicCacheableGet(method, pathname, headers) {
-  if (method !== "GET") return false;
-  if (headers.get("authorization") || headers.get("cookie")) return false;
-  if (pathname === "/api/v1/canteens" || pathname.startsWith("/api/v1/canteens/")) return true;
-  if (pathname.startsWith("/api/v1/menus/")) return true;
-  if (pathname.startsWith("/api/v1/kiosk/recommendations/")) return true;
-  if (pathname === "/api/v1/promotions") return true;
-  if (pathname === "/api/v1/notifications/announcements") return true;
-  if (pathname.startsWith("/api/v1/orders/slots/")) return true;
-  if (pathname === "/api/v1/pickup/public-board" || pathname === "/api/v1/board") return true;
+function getEdgeCachePolicy(method, pathname, headers) {
+  if (method !== "GET") return null;
+  if (headers.get("authorization") || headers.get("cookie")) return null;
+  if (pathname === "/api/v1/canteens/college") {
+    return { freshSeconds: 300, staleSeconds: 86400 };
+  }
   if (
+    pathname.startsWith("/api/v1/menus/") && pathname.includes("/categories") ||
+    pathname === "/api/v1/promotions" ||
+    pathname === "/api/v1/notifications/announcements"
+  ) {
+    return { freshSeconds: 60, staleSeconds: 86400 };
+  }
+  if (
+    pathname === "/api/v1/canteens" ||
+    pathname.startsWith("/api/v1/canteens/") ||
+    pathname.startsWith("/api/v1/menus/") ||
+    pathname.startsWith("/api/v1/kiosk/recommendations/") ||
+    pathname.startsWith("/api/v1/orders/slots/") ||
     pathname === "/api/v1/campus-intelligence/crowd/live" ||
     pathname === "/api/v1/campus-intelligence/seating"
   ) {
-    return true;
+    return { freshSeconds: 20, staleSeconds: 86400 };
   }
-  return false;
+  if (pathname === "/api/v1/pickup/public-board" || pathname === "/api/v1/board") {
+    return { freshSeconds: 3, staleSeconds: 60 };
+  }
+  return null;
+}
+
+function getCacheAgeSeconds(cachedResponse) {
+  const cachedAt = cachedResponse.headers.get("x-cb-edge-cached-at");
+  if (!cachedAt) return Number.POSITIVE_INFINITY;
+  const ts = Date.parse(cachedAt);
+  if (!Number.isFinite(ts)) return Number.POSITIVE_INFINITY;
+  return Math.max(0, (Date.now() - ts) / 1000);
+}
+
+function buildCachedReply(cached, statusLabel, browserMaxAge, rewrittenSameOrigin, backendOrigin, incomingOrigin) {
+  const outHeaders = new Headers(cached.headers);
+  outHeaders.set("x-cb-edge-cache", statusLabel);
+  if (statusLabel === "STALE_FALLBACK") outHeaders.set("x-cb-edge-fallback", "stale");
+  outHeaders.set("cache-control", `public, max-age=${browserMaxAge}, stale-while-revalidate=${browserMaxAge * 3}`);
+  rewriteCors(outHeaders, rewrittenSameOrigin, backendOrigin, incomingOrigin);
+  return new Response(cached.body, {
+    status: 200,
+    statusText: "OK",
+    headers: outHeaders,
+  });
 }
 
 function getEdgeCache() {
@@ -79,27 +111,70 @@ export async function proxyToBackend(context) {
 
   const method = request.method.toUpperCase();
   const hasBody = method !== "GET" && method !== "HEAD";
-  const cacheable = isPublicCacheableGet(method, incomingUrl.pathname, request.headers);
-  const edgeCache = cacheable ? getEdgeCache() : null;
-  const cacheKey = cacheable
+  const cachePolicy = getEdgeCachePolicy(method, incomingUrl.pathname, request.headers);
+  const edgeCache = cachePolicy ? getEdgeCache() : null;
+  const cacheKey = cachePolicy
     ? new Request(`${incomingUrl.origin}${incomingUrl.pathname}${incomingUrl.search}`, { method: "GET" })
     : null;
-  const timeoutMs = cacheable ? 15000 : 45000;
+  const timeoutMs = cachePolicy ? 15000 : 45000;
 
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const fetchAndPopulateCache = async () => {
+    const bgCtrl = new AbortController();
+    const bgTimer = setTimeout(() => bgCtrl.abort(), timeoutMs);
+    try {
+      const resp = await fetch(targetUrl.toString(), {
+        method,
+        headers,
+        body: hasBody ? request.body : undefined,
+        redirect: "manual",
+        signal: bgCtrl.signal,
+      });
+      const ct = (resp.headers.get("content-type") || "").toLowerCase();
+      if (edgeCache && cacheKey && resp.status === 200 && ct.includes("application/json")) {
+        const cacheHeaders = new Headers(resp.headers);
+        cacheHeaders.set("cache-control", `public, max-age=${cachePolicy.staleSeconds}`);
+        cacheHeaders.set("x-cb-edge-cached-at", new Date().toISOString());
+        cacheHeaders.delete("set-cookie");
+        const toCache = new Response(resp.clone().body, {
+          status: 200,
+          statusText: "OK",
+          headers: cacheHeaders,
+        });
+        await edgeCache.put(cacheKey, toCache).catch(() => {});
+      }
+      return resp;
+    } finally {
+      clearTimeout(bgTimer);
+    }
+  };
+
+  // True Stale-While-Revalidate edge read: serve cached public JSON immediately (~20-50ms)
+  if (edgeCache && cacheKey && cachePolicy) {
+    try {
+      const cached = await edgeCache.match(cacheKey);
+      if (cached) {
+        const ageSec = getCacheAgeSeconds(cached);
+        const browserMaxAge = Math.min(30, cachePolicy.freshSeconds);
+        if (ageSec <= cachePolicy.freshSeconds) {
+          return buildCachedReply(cached, "HIT", browserMaxAge, rewrittenSameOrigin, backendOrigin, incomingUrl.origin);
+        }
+        if (ageSec <= cachePolicy.staleSeconds) {
+          const refreshPromise = fetchAndPopulateCache().catch(() => {});
+          if (typeof context.waitUntil === "function") {
+            context.waitUntil(refreshPromise);
+          }
+          return buildCachedReply(cached, "STALE", Math.min(10, browserMaxAge), rewrittenSameOrigin, backendOrigin, incomingUrl.origin);
+        }
+      }
+    } catch {
+      // Fall through to origin fetch
+    }
+  }
 
   let upstreamResponse;
   try {
-    upstreamResponse = await fetch(targetUrl.toString(), {
-      method,
-      headers,
-      body: hasBody ? request.body : undefined,
-      redirect: "manual",
-      signal: controller.signal,
-    });
+    upstreamResponse = await fetchAndPopulateCache();
   } catch {
-    clearTimeout(timer);
     const stale = await tryServeStale(
       edgeCache,
       cacheKey,
@@ -120,8 +195,6 @@ export async function proxyToBackend(context) {
         },
       }
     );
-  } finally {
-    clearTimeout(timer);
   }
 
   if (upstreamResponse.status === 402 || upstreamResponse.status >= 500) {
@@ -150,28 +223,8 @@ export async function proxyToBackend(context) {
     }
   }
 
-  const contentType = (upstreamResponse.headers.get("content-type") || "").toLowerCase();
-  if (edgeCache && cacheKey && upstreamResponse.status === 200 && contentType.includes("application/json")) {
-    try {
-      const cacheHeaders = new Headers(upstreamResponse.headers);
-      cacheHeaders.set("cache-control", "public, max-age=86400");
-      cacheHeaders.set("x-cb-edge-cached-at", new Date().toISOString());
-      cacheHeaders.delete("set-cookie");
-      const toCache = new Response(upstreamResponse.clone().body, {
-        status: 200,
-        statusText: "OK",
-        headers: cacheHeaders,
-      });
-      const putPromise = edgeCache.put(cacheKey, toCache).catch(() => {});
-      if (typeof context.waitUntil === "function") {
-        context.waitUntil(putPromise);
-      }
-    } catch {
-      // Ignore edge cache write failures
-    }
-  }
-
   const responseHeaders = new Headers(upstreamResponse.headers);
+  if (cachePolicy) responseHeaders.set("x-cb-edge-cache", "MISS");
   rewriteCors(responseHeaders, rewrittenSameOrigin, backendOrigin, incomingUrl.origin);
 
   return new Response(upstreamResponse.body, {

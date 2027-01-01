@@ -1,15 +1,10 @@
-const CACHE_NAME = "collegebites-shell-v12";
+const CACHE_NAME = "collegebites-shell-v13";
 const PRECACHE_URLS = [
   "/",
   "/index.html",
   "/manifest.webmanifest",
   "/branding/collegebites-logo.png",
-  "/favicon.png",
   "/favicon-32.png",
-  "/icons/icon-192.png",
-  "/icons/icon-512.png",
-  "/icons/icon-maskable-512.png",
-  "/icons/apple-touch-icon.png",
 ];
 
 self.addEventListener("install", (event) => {

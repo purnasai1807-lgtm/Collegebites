@@ -18,7 +18,7 @@ import { api, getApiError } from "../../api/client";
 import { useDebouncedValue } from "../../hooks/useDebouncedValue";
 import { useAppStore } from "../../store/useAppStore";
 import { useOfflineStore } from "../../store/useOfflineStore";
-import { fetchWithOfflineCache } from "../../utils/offlineSync";
+import { fetchWithOfflineCache, readOfflineSeed } from "../../utils/offlineSync";
 import type { Canteen, CartSummary, FoodCategory, FoodItem } from "../../types";
 import { BrandEmptyState, BrandLoadingState, BrandLogo } from "../../components/branding/BrandLogo";
 import { Badge, Button, Card, Input, Modal, Select, crowdBadgeTone, useToast } from "../../components/ui/Primitives";
@@ -52,8 +52,11 @@ export const HomePage: React.FC = () => {
   const [reviewRating, setReviewRating] = useState(5);
   const [reviewComment, setReviewComment] = useState("");
 
+  const canteensSeed = useMemo(() => readOfflineSeed<Canteen[]>("canteens"), []);
   const { data: rawCanteens = [] } = useQuery<Canteen[]>({
     queryKey: ["canteens"],
+    initialData: canteensSeed?.data,
+    initialDataUpdatedAt: canteensSeed?.updatedAt,
     queryFn: () =>
       fetchWithOfflineCache("canteens", async () => {
         const data = (await api.get("/canteens")).data;
@@ -70,9 +73,15 @@ export const HomePage: React.FC = () => {
     [canteens, selectedCanteenId]
   );
 
+  const categoriesSeed = useMemo(
+    () => (activeCanteen?.id ? readOfflineSeed<FoodCategory[]>(`categories:${activeCanteen.id}`) : undefined),
+    [activeCanteen?.id]
+  );
   const { data: rawCategories = [] } = useQuery<FoodCategory[]>({
     queryKey: ["categories", activeCanteen?.id],
     enabled: Boolean(activeCanteen?.id),
+    initialData: categoriesSeed?.data,
+    initialDataUpdatedAt: categoriesSeed?.updatedAt,
     queryFn: () =>
       fetchWithOfflineCache(`categories:${activeCanteen!.id}`, async () => {
         const data = (await api.get(`/menus/canteens/${activeCanteen!.id}/categories`)).data;
@@ -113,9 +122,21 @@ export const HomePage: React.FC = () => {
     }
   }, [activeCanteen?.id]);
 
+  const isDefaultMenuQuery =
+    !debouncedSearch.trim() && !selectedCategoryId && vegFilter === "all" && !maxPrice && activeTag === "all";
+  const defaultMenuSeed = useMemo(
+    () =>
+      activeCanteen?.id && isDefaultMenuQuery
+        ? readOfflineSeed<FoodItem[]>(`menu:${activeCanteen.id}:all`)
+        : undefined,
+    [activeCanteen?.id, isDefaultMenuQuery]
+  );
+
   const { data: items = [], isLoading: itemsLoading } = useQuery<FoodItem[]>({
     queryKey: ["menu-items", activeCanteen?.id, debouncedSearch, selectedCategoryId, vegFilter, maxPrice, sortBy, activeTag],
     enabled: Boolean(activeCanteen?.id),
+    initialData: defaultMenuSeed?.data,
+    initialDataUpdatedAt: defaultMenuSeed?.updatedAt,
     staleTime: 60_000,
     refetchInterval: isOnline ? 120_000 : false,
     refetchIntervalInBackground: false,
@@ -132,10 +153,9 @@ export const HomePage: React.FC = () => {
       if (activeTag === "recommended") params.set("recommended", "true");
       params.set("available_only", "true");
       params.set("sort_by", sortBy);
-      const key =
-        !debouncedSearch.trim() && !selectedCategoryId && vegFilter === "all" && !maxPrice && activeTag === "all"
-          ? `menu:${activeCanteen!.id}:all`
-          : `menu:${activeCanteen!.id}:${params.toString()}`;
+      const key = isDefaultMenuQuery
+        ? `menu:${activeCanteen!.id}:all`
+        : `menu:${activeCanteen!.id}:${params.toString()}`;
       return fetchWithOfflineCache(key, async () =>
         (await api.get(
           `/menus/canteens/${activeCanteen!.id}/items?${params.toString()}`,
@@ -145,9 +165,15 @@ export const HomePage: React.FC = () => {
     },
   });
 
+  const recsSeed = useMemo(
+    () => (activeCanteen?.id ? readOfflineSeed<FoodItem[]>(`recs:${activeCanteen.id}`) : undefined),
+    [activeCanteen?.id]
+  );
   const { data: rawRecommended = [] } = useQuery<FoodItem[]>({
     queryKey: ["smart-recs", activeCanteen?.id],
     enabled: Boolean(activeCanteen?.id),
+    initialData: recsSeed?.data,
+    initialDataUpdatedAt: recsSeed?.updatedAt,
     staleTime: 60_000,
     refetchInterval: isOnline ? 120_000 : false,
     refetchIntervalInBackground: false,
@@ -167,9 +193,15 @@ export const HomePage: React.FC = () => {
     [recommended]
   );
 
+  const promosSeed = useMemo(
+    () => (activeCanteen?.id ? readOfflineSeed<any[]>(`promos:${activeCanteen.id}`) : undefined),
+    [activeCanteen?.id]
+  );
   const { data: rawPromotions = [] } = useQuery<any[]>({
     queryKey: ["promotions", activeCanteen?.id],
     enabled: Boolean(activeCanteen?.id),
+    initialData: promosSeed?.data,
+    initialDataUpdatedAt: promosSeed?.updatedAt,
     staleTime: 120_000,
     queryFn: () =>
       fetchWithOfflineCache(`promos:${activeCanteen!.id}`, async () => {
@@ -179,8 +211,11 @@ export const HomePage: React.FC = () => {
   });
   const promotions = Array.isArray(rawPromotions) ? rawPromotions : [];
 
+  const announcementsSeed = useMemo(() => readOfflineSeed<any[]>("announcements"), []);
   const { data: rawAnnouncements = [] } = useQuery<any[]>({
     queryKey: ["announcements"],
+    initialData: announcementsSeed?.data,
+    initialDataUpdatedAt: announcementsSeed?.updatedAt,
     staleTime: 120_000,
     queryFn: () =>
       fetchWithOfflineCache("announcements", async () => {
@@ -193,7 +228,7 @@ export const HomePage: React.FC = () => {
   const { data: cart } = useQuery<CartSummary>({
     queryKey: ["cart", activeCanteen?.id],
     enabled: Boolean(activeCanteen?.id),
-    staleTime: 15_000,
+    staleTime: 60_000,
     queryFn: () =>
       fetchWithOfflineCache(`cart:${activeCanteen!.id}`, async () =>
         (await api.get(`/carts?canteen_id=${activeCanteen!.id}`)).data
