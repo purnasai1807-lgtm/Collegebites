@@ -67,7 +67,7 @@ class EmailOtpStatusResponse(BaseModel):
 
 class EmailOtpSendRequest(BaseModel):
     email: EmailStr
-    purpose: str = Field(pattern="^(register_verify|password_reset)$")
+    purpose: str = Field(pattern="^password_reset$")
 
 
 class EmailOtpSendResponse(BaseModel):
@@ -80,7 +80,7 @@ class EmailOtpSendResponse(BaseModel):
 
 class EmailOtpVerifyRequest(BaseModel):
     email: EmailStr
-    purpose: str = Field(pattern="^(register_verify|password_reset)$")
+    purpose: str = Field(pattern="^password_reset$")
     otp_code: str = Field(min_length=6, max_length=12)
 
 

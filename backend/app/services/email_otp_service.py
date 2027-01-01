@@ -38,7 +38,7 @@ from app.services.audit_service import record_audit_log
 
 logger = logging.getLogger("collegebites.email_otp")
 
-VALID_PURPOSES = frozenset({"register_verify", "password_reset"})
+VALID_PURPOSES = frozenset({"password_reset"})
 _VERIFICATION_TOKEN_EXPIRY_MINUTES = 15
 
 

@@ -5,7 +5,7 @@ import { api, getApiError } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import { BrandLogo } from "../../components/branding/BrandLogo";
 import { MfaChallengePanel, type MfaAuthSuccessPayload } from "../../components/auth/MfaChallengePanel";
-import { PasswordResetOtpPanel, RegisterEmailOtpBox, useEmailOtpStatus } from "../../components/auth/EmailOtpPanel";
+import { PasswordResetOtpPanel, useEmailOtpStatus } from "../../components/auth/EmailOtpPanel";
 import { Badge, Button, Card, Input, useToast } from "../../components/ui/Primitives";
 import { isCollegeOwnerUser } from "../owner/OwnerFormatters";
 
@@ -40,7 +40,6 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
   const [loading, setLoading] = useState(false);
   const [mfaChallenge, setMfaChallenge] = useState<{ token: string; setupRequired: boolean; redirectPath?: string } | null>(null);
   const otpStatus = useEmailOtpStatus();
-  const [emailVerificationToken, setEmailVerificationToken] = useState<string | null>(null);
 
   // Password recovery state (primary: Brevo Email OTP; secondary fallback: signed email reset link)
   const [resetOpen, setResetOpen] = useState(initialMode === "reset" || Boolean(urlToken));
@@ -130,7 +129,6 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
         college_id_number: collegeId || null,
         department: department || null,
         referral_code: referralCode.trim() || null,
-        email_verification_token: emailVerificationToken || null,
       });
       setAuth(res.data.access_token, res.data.refresh_token, res.data.user);
       pushToast("Account created! Welcome to your Student Dashboard.", "success");
@@ -201,13 +199,6 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
                     <Input id="auth-phone" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+919876543210" />
                   </div>
                 </div>
-                <RegisterEmailOtpBox
-                  email={email}
-                  otpStatus={otpStatus}
-                  verifiedToken={emailVerificationToken}
-                  onVerified={(tok) => setEmailVerificationToken(tok)}
-                  onResetVerification={() => setEmailVerificationToken(null)}
-                />
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label htmlFor="auth-roll" className="mb-1 block text-xs font-bold text-slate-700">Roll / ID (Optional)</label>
