@@ -930,6 +930,7 @@ def verify_razorpay_checkout_payment(
         payment_reference=payload.razorpay_payment_id,
         actor_user_id=actor_user_id or order.customer_id,
         raw_summary={"method": verified_method, "razorpay_order_id": payload.razorpay_order_id},
+        allow_recover_payment_failed=True,
     )
 
 
@@ -1263,6 +1264,12 @@ def mark_payment_failed(db: Session, *, order: Order, payment: Payment, reason: 
             )
         except Exception:
             pass
+    try:
+        from app.services.stock_reservation_service import rollback_split_wallet_debit_if_any
+
+        rollback_split_wallet_debit_if_any(db, order, reason=reason, source="payment_failed")
+    except Exception:
+        pass
     rollback_unpaid_incentives(db, order)
 
     db.add(
@@ -1729,6 +1736,194 @@ def pay_order_with_wallet(db: Session, *, order_id: UUID, user_id: UUID) -> Orde
         select(Order)
         .options(selectinload(Order.items).selectinload(OrderItem.customizations), selectinload(Order.status_history))
         .where(Order.id == order_id)
+    )
+    return serialize_order(db, loaded)
+
+
+    return serialize_order(db, loaded)
+
+
+def initiate_split_payment(
+    db: Session,
+    *,
+    order_id: UUID,
+    user_id: UUID,
+    wallet_amount: Optional[Decimal] = None,
+) -> OrderOut:
+    """
+    Atomic Split Payment: Wallet + Razorpay.
+    - Order total e.g. ₹200, wallet balance e.g. ₹120 -> debits ₹120 atomically,
+      creates Razorpay order for exact remaining ₹80.
+    - If wallet covers full order total -> delegates cleanly to `pay_order_with_wallet`.
+    - If Razorpay order creation fails -> restores wallet debit immediately & idempotently.
+    - If Razorpay payment later fails/expires -> `mark_payment_failed` / expiry sweeper restores wallet debit.
+    """
+    from app.services.wallet_service import debit_wallet, get_or_create_wallet
+
+    order = db.scalar(
+        select(Order)
+        .options(selectinload(Order.items).selectinload(OrderItem.customizations), selectinload(Order.status_history))
+        .where(Order.id == order_id)
+        .with_for_update()
+    )
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.is_guest or order.customer_id != user_id:
+        raise HTTPException(status_code=403, detail="Only the signed-in order owner can use split payment.")
+    if order.payment_status == "CONFIRMED":
+        return serialize_order(db, order)
+    if order.status in ("CANCELLED", "REJECTED", "PAYMENT_EXCEPTION"):
+        raise HTTPException(status_code=409, detail=f"Cannot pay for a {order.status} order.")
+
+    # Idempotent retry if split wallet portion was already debited for this order
+    already_applied = Decimal(str(getattr(order, "wallet_amount_applied", Decimal("0.00")) or "0.00")).quantize(
+        Decimal("0.01")
+    )
+    if already_applied > Decimal("0.00"):
+        return serialize_order(db, order)
+
+    wallet = get_or_create_wallet(db, user_id, for_update=True)
+    order_total = Decimal(str(order.total_amount)).quantize(Decimal("0.01"))
+    avail_balance = Decimal(str(wallet.balance)).quantize(Decimal("0.01"))
+    if avail_balance <= Decimal("0.00"):
+        raise HTTPException(status_code=400, detail="Your wallet balance is ₹0.00. Pay via Razorpay directly.")
+
+    if wallet_amount is not None:
+        req_wallet = Decimal(str(wallet_amount)).quantize(Decimal("0.01"))
+        if req_wallet <= Decimal("0.00"):
+            raise HTTPException(status_code=400, detail="wallet_amount must be greater than zero")
+        if req_wallet > avail_balance:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Insufficient wallet balance (available: ₹{avail_balance:.2f}, requested: ₹{req_wallet:.2f})",
+            )
+        wallet_to_debit = min(req_wallet, order_total)
+    else:
+        wallet_to_debit = min(avail_balance, order_total)
+
+    if wallet_to_debit >= order_total:
+        return pay_order_with_wallet(db, order_id=order_id, user_id=user_id)
+
+    remaining_razorpay = (order_total - wallet_to_debit).quantize(Decimal("0.01"))
+    if remaining_razorpay < Decimal("1.00"):
+        raise HTTPException(
+            status_code=400,
+            detail="Remaining Razorpay amount must be at least ₹1.00 (adjust wallet amount or pay full order with wallet).",
+        )
+
+    split_ref = f"split_debit:{order.id}"
+    payment = db.scalar(select(Payment).where(Payment.order_id == order.id).with_for_update())
+    if not payment:
+        payment = Payment(
+            order_id=order.id,
+            provider="razorpay",
+            method="wallet_razorpay_split",
+            amount=remaining_razorpay,
+            currency="INR",
+            status="PENDING",
+        )
+        db.add(payment)
+        db.flush()
+
+    debit_wallet(
+        db,
+        user_id=user_id,
+        amount=wallet_to_debit,
+        entry_type="purchase",
+        reference=split_ref,
+        order_id=order.id,
+        payment_id=payment.id,
+        description=f"Split wallet portion for {order.order_number} (remaining ₹{remaining_razorpay:.2f} via Razorpay)",
+        metadata_json={"split": True, "order_total": str(order_total), "razorpay_remaining": str(remaining_razorpay)},
+    )
+
+    order.wallet_amount_applied = wallet_to_debit
+    order.wallet_debit_reference = split_ref
+    order.payment_method = "razorpay"
+    payment.provider = "razorpay"
+    payment.method = "wallet_razorpay_split"
+    payment.amount = remaining_razorpay
+    payment.status = "PENDING"
+    payment.failure_reason = None
+
+    order_number_saved = order.order_number
+    payment_id_saved = payment.id
+    order_id_saved = order.id
+    # Commit wallet debit BEFORE calling Razorpay so zero DB locks are held during network IO!
+    db.commit()
+
+    try:
+        rzp = razorpay_gateway.create_order(
+            amount_inr=remaining_razorpay,
+            receipt_ref=f"{order_number_saved}-S",
+            notes={
+                "order_number": order_number_saved,
+                "split_wallet_amount": str(wallet_to_debit),
+                "razorpay_amount": str(remaining_razorpay),
+            },
+        )
+        provider_order_id = rzp["id"]
+    except Exception as gw_exc:
+        comp_order = db.scalar(select(Order).where(Order.id == order_id_saved).with_for_update())
+        if comp_order is not None:
+            from app.services.stock_reservation_service import rollback_split_wallet_debit_if_any
+
+            rollback_split_wallet_debit_if_any(
+                db,
+                comp_order,
+                reason=f"Razorpay order creation failed: {str(gw_exc)[:180]}",
+                source="split_gateway_error",
+            )
+            comp_order.wallet_amount_applied = Decimal("0.00")
+            comp_order.wallet_debit_reference = None
+            comp_pay = db.get(Payment, payment_id_saved)
+            if comp_pay is not None:
+                comp_pay.amount = order_total
+                comp_pay.method = "razorpay"
+            db.commit()
+        raise HTTPException(
+            status_code=502,
+            detail="Payment gateway unavailable. Your wallet debit has been restored automatically.",
+        ) from gw_exc
+
+    upd_pay = db.scalar(select(Payment).where(Payment.id == payment_id_saved).with_for_update())
+    if upd_pay is not None:
+        upd_pay.provider_order_id = provider_order_id
+        upd_pay.gateway_metadata = {
+            "razorpay_order_id": provider_order_id,
+            "amount_paise": int((remaining_razorpay * 100).quantize(Decimal("1"))),
+            "currency": "INR",
+            "split_wallet_amount": str(wallet_to_debit),
+        }
+    db.add(
+        PaymentTransaction(
+            payment_id=payment_id_saved,
+            order_id=order_id_saved,
+            transaction_type="split_initiate",
+            amount=remaining_razorpay,
+            status="PENDING",
+            external_reference=provider_order_id,
+            raw_summary={"wallet_amount_applied": str(wallet_to_debit), "razorpay_remaining": str(remaining_razorpay)},
+        )
+    )
+    record_audit_log(
+        db,
+        action="payment.split_initiated",
+        entity_type="order",
+        entity_id=order_number_saved,
+        actor_user_id=user_id,
+        details={
+            "wallet_amount": str(wallet_to_debit),
+            "razorpay_amount": str(remaining_razorpay),
+            "razorpay_order_id": provider_order_id,
+        },
+    )
+    db.commit()
+    db.expire_all()
+    loaded = db.scalar(
+        select(Order)
+        .options(selectinload(Order.items).selectinload(OrderItem.customizations), selectinload(Order.status_history))
+        .where(Order.id == order_id_saved)
     )
     return serialize_order(db, loaded)
 

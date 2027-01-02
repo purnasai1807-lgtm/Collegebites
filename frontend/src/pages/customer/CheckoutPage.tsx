@@ -73,8 +73,8 @@ export const CheckoutPage: React.FC = () => {
   const slots = Array.isArray(rawSlots) ? rawSlots : [];
 
   const [slotId, setSlotId] = useState("");
-  const [selectedMethod, setSelectedMethod] = useState<"razorpay" | "wallet" | "custom_qr">("razorpay");
-  const paymentMethod = selectedMethod;
+  const [selectedMethod, setSelectedMethod] = useState<"razorpay" | "wallet" | "split" | "custom_qr">("razorpay");
+  const paymentMethod = selectedMethod === "split" ? "razorpay" : selectedMethod;
   const { data: wallet } = useQuery<{ balance: string; currency: string; spend_only: boolean }>({
     queryKey: ["wallet", user?.id],
     enabled: Boolean(user?.id),
@@ -83,6 +83,8 @@ export const CheckoutPage: React.FC = () => {
   const walletBalanceNum = Number(wallet?.balance ?? 0);
   const cartTotalNum = Number(cart?.total_amount ?? 0);
   const walletInsufficient = Boolean(user) && walletBalanceNum < cartTotalNum;
+  const splitEligible = Boolean(user) && walletBalanceNum > 0 && walletBalanceNum < cartTotalNum && (cartTotalNum - walletBalanceNum) >= 1;
+  const splitRemainingInr = splitEligible ? (cartTotalNum - walletBalanceNum).toFixed(2) : "0.00";
   const { data: customQrConfig } = useQuery<CustomQRConfigStatus>({
     queryKey: ["custom-qr-config"],
     staleTime: 60_000,
@@ -240,8 +242,19 @@ export const CheckoutPage: React.FC = () => {
         return;
       }
 
-      const ordWithToken =
-        ord.guest_access_token ? ord : { ...ord };
+      let ordWithToken: Order = ord.guest_access_token ? ord : { ...ord };
+      if (selectedMethod === "split") {
+        const splitRes = await api.post<Order>(`/payments/split/pay/${ord.id}`, {
+          wallet_amount: Number(walletBalanceNum.toFixed(2)),
+        });
+        qc.invalidateQueries({ queryKey: ["wallet"] });
+        qc.invalidateQueries({ queryKey: ["wallet-transactions"] });
+        ordWithToken = splitRes.data;
+        pushToast(
+          `₹${ordWithToken.wallet_amount_applied || walletBalanceNum.toFixed(2)} applied from wallet. Complete the remaining ₹${splitRemainingInr} via Razorpay.`,
+          "info"
+        );
+      }
       if (ordWithToken.razorpay_order_id && getPublicRazorpayKeyId(ordWithToken)) {
         const opened = await openRazorpayModal({
           order: ordWithToken,
@@ -613,6 +626,26 @@ export const CheckoutPage: React.FC = () => {
                 </button>
               )}
 
+              {splitEligible && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedMethod("split")}
+                  className={`mt-2 w-full rounded-xl border p-3.5 text-left text-xs font-bold transition ${
+                    selectedMethod === "split"
+                      ? "border-[#76010d] bg-[#fdf8f0] text-[#380106] ring-1 ring-[#76010d]"
+                      : "border-slate-200 bg-white text-slate-700 hover:border-slate-300"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span>Split Payment: Wallet + Razorpay</span>
+                    <Badge tone="blue">₹{walletBalanceNum.toFixed(2)} + ₹{splitRemainingInr}</Badge>
+                  </div>
+                  <div className="mt-1 font-normal text-slate-600">
+                    Use your ₹{walletBalanceNum.toFixed(2)} wallet balance now and pay the remaining ₹{splitRemainingInr} via Razorpay. Wallet debit is restored automatically if Razorpay fails.
+                  </div>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setSelectedMethod("custom_qr")}
@@ -695,6 +728,8 @@ export const CheckoutPage: React.FC = () => {
                 ? walletInsufficient
                   ? "Insufficient Wallet Balance"
                   : `Pay ₹${cart.total_amount} with Wallet`
+                : selectedMethod === "split"
+                ? `Use ₹${walletBalanceNum.toFixed(2)} Wallet + Pay ₹${splitRemainingInr} Razorpay`
                 : selectedMethod === "custom_qr"
                 ? customQrConfig?.can_generate_qr
                   ? `Pay ₹${cart.total_amount} via Dynamic UPI QR`

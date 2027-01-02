@@ -851,6 +851,12 @@ def release_expired_stock_reservations(
             if payment is not None and payment.status == "PENDING":
                 payment.status = "FAILED"
                 payment.failure_reason = "Reservation expired before payment completion"
+            rollback_split_wallet_debit_if_any(
+                db,
+                order,
+                reason="Stock reservation expired before payment completion",
+                source="expiry_sweeper",
+            )
             slot_res = db.scalar(
                 select(SlotReservation).where(
                     SlotReservation.order_id == order.id,
@@ -1034,32 +1040,61 @@ def _attempt_gateway_refund(
             )
     except Exception as exc:
         err_msg = str(exc)[:500]
-        refund.status = "REFUND_FAILED"
-        refund.retry_count = int(refund.retry_count or 0) + 1
-        refund.failure_reason = err_msg
-        if refund.retry_count < int(refund.max_retries or settings.REFUND_MAX_RETRIES):
-            backoff_s = int(settings.REFUND_RETRY_BASE_SECONDS) * (2 ** min(refund.retry_count - 1, 6))
-            refund.next_retry_at = now + timedelta(seconds=backoff_s)
-        else:
-            refund.next_retry_at = None
-        order.payment_status = "REFUND_PENDING"
-        if payment is not None:
-            payment.status = "REFUND_FAILED"
-        record_order_payment_event(
-            db,
-            order_id=order.id,
-            canteen_id=order.canteen_id,
-            payment_id=payment.id if payment else None,
-            reservation_id=reservation.id if reservation else None,
-            refund_id=refund.id,
-            event_type="REFUND_FAILED",
-            source=source,
-            status_before=prev_status,
-            status_after="REFUND_FAILED",
-            external_reference=refund.original_provider_payment_id,
-            details={"error": err_msg, "retry_count": refund.retry_count},
+        is_ambiguous_timeout = any(
+            tok in err_msg.lower()
+            for tok in ("timeout", "timed out", "readtimeout", "connecttimeout", "connection aborted", "connection reset")
         )
-        _create_refund_failure_alert(db, order=order, refund=refund, error_message=err_msg)
+        if is_ambiguous_timeout:
+            # Ambiguous network timeout: mark REFUND_PROCESSING so reconciliation verifies before any retry
+            # (prevents blind duplicate refund submission!).
+            refund.status = "REFUND_PROCESSING"
+            refund.retry_count = int(refund.retry_count or 0) + 1
+            refund.failure_reason = f"Gateway timeout (verifying status before retry): {err_msg}"[:500]
+            refund.next_retry_at = now + timedelta(seconds=max(30, int(settings.REFUND_RETRY_BASE_SECONDS)))
+            order.payment_status = "REFUND_PROCESSING"
+            if payment is not None:
+                payment.status = "REFUND_PROCESSING"
+            record_order_payment_event(
+                db,
+                order_id=order.id,
+                canteen_id=order.canteen_id,
+                payment_id=payment.id if payment else None,
+                reservation_id=reservation.id if reservation else None,
+                refund_id=refund.id,
+                event_type="REFUND_TIMEOUT_RECONCILE_PENDING",
+                source=source,
+                status_before=prev_status,
+                status_after="REFUND_PROCESSING",
+                external_reference=refund.original_provider_payment_id,
+                details={"error": err_msg, "retry_count": refund.retry_count},
+            )
+        else:
+            refund.status = "REFUND_FAILED"
+            refund.retry_count = int(refund.retry_count or 0) + 1
+            refund.failure_reason = err_msg
+            if refund.retry_count < int(refund.max_retries or settings.REFUND_MAX_RETRIES):
+                backoff_s = int(settings.REFUND_RETRY_BASE_SECONDS) * (2 ** min(refund.retry_count - 1, 6))
+                refund.next_retry_at = now + timedelta(seconds=backoff_s)
+            else:
+                refund.next_retry_at = None
+            order.payment_status = "REFUND_PENDING"
+            if payment is not None:
+                payment.status = "REFUND_FAILED"
+            record_order_payment_event(
+                db,
+                order_id=order.id,
+                canteen_id=order.canteen_id,
+                payment_id=payment.id if payment else None,
+                reservation_id=reservation.id if reservation else None,
+                refund_id=refund.id,
+                event_type="REFUND_FAILED",
+                source=source,
+                status_before=prev_status,
+                status_after="REFUND_FAILED",
+                external_reference=refund.original_provider_payment_id,
+                details={"error": err_msg, "retry_count": refund.retry_count},
+            )
+            _create_refund_failure_alert(db, order=order, refund=refund, error_message=err_msg)
 
     record_audit_log(
         db,
@@ -1139,15 +1174,18 @@ def initiate_automatic_refund(
             refund_reference=_new_refund_reference(),
             idempotency_key=idem_key[:160],
             order_id=order.id,
+            user_id=order.customer_id,
             payment_id=payment.id,
             reservation_id=reservation.id if reservation else None,
             canteen_id=order.canteen_id,
             provider="razorpay",
+            refund_method="razorpay",
             original_provider_payment_id=clean_pid or None,
             amount=Decimal(str(order.total_amount)).quantize(Decimal("0.01")),
             currency="INR",
             reason=reason[:255],
             status="REFUND_PENDING",
+            is_partial=False,
             retry_count=0,
             max_retries=max(1, int(settings.REFUND_MAX_RETRIES)),
             initiated_at=now,
@@ -1235,15 +1273,26 @@ def retry_failed_refunds(
             continue
         payment = db.get(Payment, refund.payment_id) if refund.payment_id else None
         reservation = db.get(StockReservation, refund.reservation_id) if refund.reservation_id else None
-        updated = _attempt_gateway_refund(
-            db,
-            order=order,
-            payment=payment,
-            reservation=reservation,
-            refund=refund,
-            source="admin_manual_retry" if force_refund_id else "refund_worker",
-            actor_user_id=actor_user_id,
-        )
+        if refund.refund_method == "wallet":
+            updated = process_wallet_refund_for_tx(
+                db,
+                order=order,
+                payment=payment,
+                reservation=reservation,
+                refund=refund,
+                source="admin_manual_retry" if force_refund_id else "refund_worker",
+                actor_user_id=actor_user_id,
+            )
+        else:
+            updated = _attempt_gateway_refund(
+                db,
+                order=order,
+                payment=payment,
+                reservation=reservation,
+                refund=refund,
+                source="admin_manual_retry" if force_refund_id else "refund_worker",
+                actor_user_id=actor_user_id,
+            )
         if updated.status == "REFUNDED":
             stats["refunded"] += 1
         elif updated.status == "REFUND_PROCESSING":
@@ -1387,22 +1436,411 @@ def adjust_item_stock(
     return item
 
 
+def rollback_split_wallet_debit_if_any(
+    db: Session,
+    order: Order,
+    *,
+    reason: str = "External payment failed or expired",
+    source: str = "split_payment_rollback",
+) -> Optional[Decimal]:
+    """Idempotently restore any wallet portion debited for a split-payment order that failed before confirmation."""
+    applied = Decimal(str(getattr(order, "wallet_amount_applied", Decimal("0.00")) or "0.00")).quantize(Decimal("0.01"))
+    if applied <= Decimal("0.00") or order.customer_id is None or order.payment_status == "CONFIRMED":
+        return None
+    from app.services.wallet_service import credit_wallet
+
+    rollback_ref = f"refund:split_rollback:{order.id}"
+    _wallet, tx, created = credit_wallet(
+        db,
+        user_id=order.customer_id,
+        amount=applied,
+        entry_type="refund",
+        reference=rollback_ref,
+        order_id=order.id,
+        description=f"Split-payment wallet restore for {order.order_number}: {reason}"[:255],
+        metadata_json={"source": source, "order_number": order.order_number, "original_debit_ref": order.wallet_debit_reference},
+    )
+    if created:
+        record_order_payment_event(
+            db,
+            order_id=order.id,
+            canteen_id=order.canteen_id,
+            event_type="SPLIT_WALLET_RESTORED",
+            source=source,
+            status_before="WALLET_DEBITED",
+            status_after="WALLET_RESTORED",
+            external_reference=tx.reference,
+            details={"restored_amount": str(applied), "reason": reason},
+        )
+        record_audit_log(
+            db,
+            action="wallet.split_debit_restored",
+            entity_type="order",
+            entity_id=order.order_number,
+            actor_user_id=order.customer_id,
+            details={"amount": str(applied), "reference": rollback_ref, "reason": reason},
+        )
+    return applied if created else Decimal("0.00")
+
+
+def get_order_refund_totals(db: Session, order_id: UUID) -> dict[str, Decimal]:
+    """Return total captured/refundable amount, committed refunded amount, and remaining refundable balance."""
+    order = db.get(Order, order_id)
+    if order is None:
+        raise HTTPException(status_code=404, detail="Order not found")
+    captured_total = Decimal(str(order.total_amount or "0.00")).quantize(Decimal("0.01"))
+    committed = db.scalar(
+        select(func.coalesce(func.sum(RefundTransaction.amount), 0)).where(
+            RefundTransaction.order_id == order_id,
+            RefundTransaction.status.in_(("REFUND_PENDING", "REFUND_PROCESSING", "REFUNDED", "REFUND_FAILED")),
+        )
+    )
+    committed_dec = Decimal(str(committed or "0.00")).quantize(Decimal("0.01"))
+    remaining = max(Decimal("0.00"), (captured_total - committed_dec).quantize(Decimal("0.01")))
+    return {
+        "order_total": captured_total,
+        "committed_refunded": committed_dec,
+        "remaining_refundable": remaining,
+    }
+
+
+def process_wallet_refund_for_tx(
+    db: Session,
+    *,
+    order: Order,
+    payment: Optional[Payment],
+    reservation: Optional[StockReservation],
+    refund: RefundTransaction,
+    source: str,
+    actor_user_id: Optional[UUID] = None,
+) -> RefundTransaction:
+    """Atomically credit a logged-in customer's CollegeBites wallet for a RefundTransaction.
+    Strictly idempotent via `wallet_transaction_id` unique link AND `wallet_transactions.reference`.
+    """
+    if refund.status == "REFUNDED" and refund.wallet_transaction_id is not None:
+        return refund
+    if order.customer_id is None:
+        raise HTTPException(
+            status_code=400,
+            detail="CollegeBites Wallet refund is available only for logged-in student/user accounts.",
+        )
+    from app.services.wallet_service import credit_wallet
+
+    now = _utcnow()
+    prev_status = refund.status
+    wallet_ref = f"refund_tx:{refund.id}"
+    _wallet, tx, created = credit_wallet(
+        db,
+        user_id=order.customer_id,
+        amount=Decimal(str(refund.amount)),
+        entry_type="refund",
+        reference=wallet_ref,
+        order_id=order.id,
+        payment_id=payment.id if payment else None,
+        description=f"Wallet refund for {order.order_number}: {refund.reason}"[:255],
+        metadata_json={"refund_id": str(refund.id), "refund_reference": refund.refund_reference, "source": source},
+    )
+    refund.provider = "wallet"
+    refund.refund_method = "wallet"
+    refund.user_id = order.customer_id
+    refund.wallet_transaction_id = tx.id
+    refund.provider_refund_id = wallet_ref
+    refund.status = "REFUNDED"
+    refund.completed_at = now
+    refund.next_retry_at = None
+    refund.failure_reason = None
+    db.flush()
+
+    totals = get_order_refund_totals(db, order.id)
+    fully_refunded = totals["remaining_refundable"] <= Decimal("0.00")
+    order.payment_status = "REFUNDED" if fully_refunded else "PARTIALLY_REFUNDED"
+    if payment is not None:
+        payment.status = "REFUNDED" if fully_refunded else "PARTIALLY_REFUNDED"
+    if reservation is not None and fully_refunded:
+        reservation.status = "REFUNDED"
+
+    if created:
+        record_order_payment_event(
+            db,
+            order_id=order.id,
+            canteen_id=order.canteen_id,
+            payment_id=payment.id if payment else None,
+            reservation_id=reservation.id if reservation else None,
+            refund_id=refund.id,
+            event_type="REFUND_WALLET_CREDITED",
+            source=source,
+            status_before=prev_status,
+            status_after="REFUNDED",
+            external_reference=wallet_ref,
+            details={
+                "refund_reference": refund.refund_reference,
+                "amount": str(refund.amount),
+                "wallet_transaction_id": str(tx.id),
+                "is_partial": bool(refund.is_partial),
+            },
+        )
+        record_audit_log(
+            db,
+            action="auto_refund_wallet_credited",
+            entity_type="refund_transaction",
+            entity_id=str(refund.id),
+            actor_user_id=actor_user_id or order.customer_id,
+            details={
+                "order_number": order.order_number,
+                "refund_reference": refund.refund_reference,
+                "wallet_transaction_id": str(tx.id),
+                "amount": str(refund.amount),
+            },
+        )
+    return refund
+
+
+def create_refund_request(
+    db: Session,
+    *,
+    order_id: UUID,
+    amount: Optional[Decimal] = None,
+    method: str = "razorpay",
+    reason: str = "Eligible refund request",
+    idempotency_key: Optional[str] = None,
+    actor_user_id: Optional[UUID] = None,
+    source: str = "admin_refund_api",
+) -> RefundTransaction:
+    """Create a full or partial refund with strict cumulative over-refund prevention and idempotency."""
+    clean_method = (method or "razorpay").strip().lower()
+    if clean_method not in ("wallet", "razorpay"):
+        raise HTTPException(status_code=400, detail="Refund method must be 'wallet' or 'razorpay'")
+
+    order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
+    if order is None:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    if order.payment_status not in ("CONFIRMED", "PAID", "PARTIALLY_REFUNDED", "REFUND_PENDING", "REFUND_PROCESSING", "REFUNDED"):
+        raise HTTPException(status_code=409, detail="Refund can only be created for captured/paid orders")
+
+    if clean_method == "wallet" and order.customer_id is None:
+        raise HTTPException(status_code=400, detail="Wallet refunds require a logged-in customer account")
+
+    clean_idem = (idempotency_key or "").strip()[:160]
+    if clean_idem:
+        existing = db.scalar(select(RefundTransaction).where(RefundTransaction.idempotency_key == clean_idem))
+        if existing is not None:
+            return existing
+
+    totals = get_order_refund_totals(db, order.id)
+    req_amount = (
+        Decimal(str(amount)).quantize(Decimal("0.01"))
+        if amount is not None
+        else totals["remaining_refundable"]
+    )
+    if req_amount <= Decimal("0.00"):
+        raise HTTPException(status_code=409, detail="No refundable amount remaining for this order")
+    if req_amount > totals["remaining_refundable"]:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Refund amount ₹{req_amount} exceeds remaining refundable balance "
+                f"₹{totals['remaining_refundable']} (already committed: ₹{totals['committed_refunded']})"
+            ),
+        )
+
+    payment = db.scalar(
+        select(Payment).where(Payment.order_id == order.id).order_by(Payment.created_at.desc())
+    )
+    reservation = db.scalar(select(StockReservation).where(StockReservation.order_id == order.id))
+    is_partial = req_amount < totals["order_total"]
+    final_idem = clean_idem or f"manual_refund:{order.id}:{secrets.token_hex(6)}"
+    now = _utcnow()
+
+    refund = RefundTransaction(
+        refund_reference=_new_refund_reference(),
+        idempotency_key=final_idem,
+        order_id=order.id,
+        user_id=order.customer_id,
+        payment_id=payment.id if payment else None,
+        reservation_id=reservation.id if reservation else None,
+        canteen_id=order.canteen_id,
+        provider=clean_method,
+        refund_method=clean_method,
+        original_provider_payment_id=(payment.provider_payment_id if payment else None),
+        amount=req_amount,
+        currency="INR",
+        reason=(reason or "Eligible refund request")[:255],
+        status="REFUND_PENDING",
+        is_partial=is_partial,
+        retry_count=0,
+        max_retries=max(1, int(settings.REFUND_MAX_RETRIES)),
+        initiated_at=now,
+        initiated_by_user_id=actor_user_id,
+    )
+    try:
+        with db.begin_nested():
+            db.add(refund)
+            db.flush()
+    except IntegrityError:
+        existing = db.scalar(select(RefundTransaction).where(RefundTransaction.idempotency_key == final_idem))
+        if existing is not None:
+            return existing
+        raise
+
+    record_order_payment_event(
+        db,
+        order_id=order.id,
+        canteen_id=order.canteen_id,
+        payment_id=payment.id if payment else None,
+        reservation_id=reservation.id if reservation else None,
+        refund_id=refund.id,
+        event_type="REFUND_REQUEST_CREATED",
+        source=source,
+        status_before=order.payment_status,
+        status_after="REFUND_PENDING",
+        details={"method": clean_method, "amount": str(req_amount), "is_partial": is_partial, "reason": reason},
+    )
+
+    if clean_method == "wallet":
+        refund = process_wallet_refund_for_tx(
+            db,
+            order=order,
+            payment=payment,
+            reservation=reservation,
+            refund=refund,
+            source=source,
+            actor_user_id=actor_user_id,
+        )
+    else:
+        if not refund.original_provider_payment_id:
+            refund.status = "REFUND_FAILED"
+            refund.failure_reason = "No original Razorpay payment ID available for gateway refund"
+            _create_refund_failure_alert(db, order=order, refund=refund, error_message=refund.failure_reason)
+        else:
+            refund = _attempt_gateway_refund(
+                db,
+                order=order,
+                payment=payment,
+                reservation=reservation,
+                refund=refund,
+                source=source,
+                actor_user_id=actor_user_id,
+            )
+
+    _notify_customer_refund(db, order=order, refund=refund)
+    db.commit()
+    db.refresh(refund)
+    return refund
+
+
+def select_refund_method(
+    db: Session,
+    *,
+    refund_id: UUID,
+    method: str,
+    actor_user_id: Optional[UUID] = None,
+    is_admin: bool = False,
+) -> RefundTransaction:
+    """Allow eligible customer (or admin) to select Wallet or Original Payment Method (Razorpay)."""
+    clean_method = (method or "").strip().lower()
+    if clean_method not in ("wallet", "razorpay"):
+        raise HTTPException(status_code=400, detail="Refund method must be 'wallet' or 'razorpay'")
+
+    refund = db.scalar(select(RefundTransaction).where(RefundTransaction.id == refund_id).with_for_update())
+    if refund is None:
+        raise HTTPException(status_code=404, detail="Refund transaction not found")
+    order = db.scalar(select(Order).where(Order.id == refund.order_id).with_for_update())
+    if order is None:
+        raise HTTPException(status_code=404, detail="Order not found")
+
+    if not is_admin:
+        if not actor_user_id or order.customer_id != actor_user_id:
+            raise HTTPException(status_code=403, detail="Not authorized to select refund method for this order")
+
+    if refund.status == "REFUNDED":
+        raise HTTPException(status_code=409, detail="This refund has already been completed")
+    if refund.status == "REFUND_PROCESSING" and refund.provider_refund_id:
+        raise HTTPException(
+            status_code=409,
+            detail="A Razorpay refund is already processing with the bank and cannot be switched",
+        )
+    if clean_method == "wallet" and order.customer_id is None:
+        raise HTTPException(status_code=400, detail="Wallet refund is only available for logged-in accounts")
+
+    payment = db.get(Payment, refund.payment_id) if refund.payment_id else None
+    reservation = db.get(StockReservation, refund.reservation_id) if refund.reservation_id else None
+    prev_method = refund.refund_method
+    refund.refund_method = clean_method
+    refund.provider = clean_method
+    record_order_payment_event(
+        db,
+        order_id=order.id,
+        canteen_id=order.canteen_id,
+        payment_id=payment.id if payment else None,
+        reservation_id=reservation.id if reservation else None,
+        refund_id=refund.id,
+        event_type="REFUND_METHOD_SELECTED",
+        source="admin" if is_admin else "customer",
+        status_before=prev_method,
+        status_after=clean_method,
+        details={"refund_reference": refund.refund_reference, "amount": str(refund.amount)},
+    )
+
+    if clean_method == "wallet":
+        refund = process_wallet_refund_for_tx(
+            db,
+            order=order,
+            payment=payment,
+            reservation=reservation,
+            refund=refund,
+            source="customer_wallet_selection" if not is_admin else "admin_wallet_selection",
+            actor_user_id=actor_user_id,
+        )
+    else:
+        refund = _attempt_gateway_refund(
+            db,
+            order=order,
+            payment=payment,
+            reservation=reservation,
+            refund=refund,
+            source="customer_razorpay_selection" if not is_admin else "admin_razorpay_selection",
+            actor_user_id=actor_user_id,
+        )
+
+    db.commit()
+    db.refresh(refund)
+    return refund
+
+
 def get_order_reservation_and_refund_summary(db: Session, order_id: UUID) -> dict[str, Any]:
     res = db.scalar(select(StockReservation).where(StockReservation.order_id == order_id))
-    refund = db.scalar(
-        select(RefundTransaction)
-        .where(RefundTransaction.order_id == order_id)
-        .order_by(RefundTransaction.created_at.desc())
+    refunds = list(
+        db.scalars(
+            select(RefundTransaction)
+            .where(RefundTransaction.order_id == order_id)
+            .order_by(RefundTransaction.created_at.desc())
+        ).all()
+    )
+    refund = refunds[0] if refunds else None
+    total_refunded = sum(
+        (Decimal(str(r.amount)) for r in refunds if r.status in ("REFUND_PENDING", "REFUND_PROCESSING", "REFUNDED", "REFUND_FAILED")),
+        Decimal("0.00"),
+    ).quantize(Decimal("0.01"))
+    can_select = bool(
+        refund is not None
+        and refund.status in ("REFUND_PENDING", "REFUND_FAILED")
+        and not (refund.status == "REFUND_PROCESSING" and refund.provider_refund_id)
     )
     return {
         "reservation_code": res.reservation_code if res else None,
         "reservation_status": res.status if res else None,
         "reservation_expires_at": res.expires_at if res else None,
+        "refund_id": str(refund.id) if refund else None,
+        "refund_method": refund.refund_method if refund else None,
         "refund_status": refund.status if refund else "NOT_REQUIRED",
         "refund_reference": refund.refund_reference if refund else None,
         "refund_amount": refund.amount if refund else None,
+        "total_refunded_amount": total_refunded if refunds else None,
         "refund_reason": refund.reason if refund else None,
         "provider_refund_id": refund.provider_refund_id if refund else None,
+        "wallet_transaction_id": str(refund.wallet_transaction_id) if (refund and refund.wallet_transaction_id) else None,
+        "can_select_refund_method": can_select,
     }
 
 
@@ -1410,6 +1848,7 @@ def get_payment_stock_monitoring_dashboard(db: Session, canteen_id: Optional[UUI
     res_q = select(StockReservation.status, func.count(StockReservation.id)).group_by(StockReservation.status)
     pay_q = select(Payment.status, func.count(Payment.id)).group_by(Payment.status)
     ref_q = select(RefundTransaction.status, func.count(RefundTransaction.id)).group_by(RefundTransaction.status)
+    ref_method_q = select(RefundTransaction.refund_method, func.count(RefundTransaction.id)).group_by(RefundTransaction.refund_method)
     ord_exc_q = select(func.count(Order.id)).where(Order.status == "PAYMENT_EXCEPTION")
     rel_sum_q = select(func.coalesce(func.sum(InventoryTransaction.quantity_delta), 0)).where(
         InventoryTransaction.transaction_type == "RELEASE"
@@ -1418,12 +1857,14 @@ def get_payment_stock_monitoring_dashboard(db: Session, canteen_id: Optional[UUI
         res_q = res_q.where(StockReservation.canteen_id == canteen_id)
         pay_q = pay_q.join(Order, Order.id == Payment.order_id).where(Order.canteen_id == canteen_id)
         ref_q = ref_q.where(RefundTransaction.canteen_id == canteen_id)
+        ref_method_q = ref_method_q.where(RefundTransaction.canteen_id == canteen_id)
         ord_exc_q = ord_exc_q.where(Order.canteen_id == canteen_id)
         rel_sum_q = rel_sum_q.where(InventoryTransaction.canteen_id == canteen_id)
 
     res_counts = {str(k): int(v) for k, v in db.execute(res_q).all()}
     pay_counts = {str(k): int(v) for k, v in db.execute(pay_q).all()}
     ref_counts = {str(k): int(v) for k, v in db.execute(ref_q).all()}
+    ref_method_counts = {str(k): int(v) for k, v in db.execute(ref_method_q).all()}
 
     recent_events_q = select(OrderPaymentEvent).order_by(OrderPaymentEvent.created_at.desc()).limit(40)
     recent_inv_q = select(InventoryTransaction).order_by(InventoryTransaction.created_at.desc()).limit(40)
@@ -1445,6 +1886,8 @@ def get_payment_stock_monitoring_dashboard(db: Session, canteen_id: Optional[UUI
             "refund_processing": ref_counts.get("REFUND_PROCESSING", 0),
             "completed_refunds": ref_counts.get("REFUNDED", 0),
             "failed_refunds": ref_counts.get("REFUND_FAILED", 0),
+            "wallet_refunds": ref_method_counts.get("wallet", 0),
+            "razorpay_refunds": ref_method_counts.get("razorpay", 0),
             "reconciliation_issues": int(db.scalar(ord_exc_q) or 0),
         },
         "recent_events": [
@@ -1535,6 +1978,7 @@ def list_refund_transactions(
     *,
     canteen_id: Optional[UUID] = None,
     status: Optional[str] = None,
+    refund_method: Optional[str] = None,
     limit: int = 100,
 ) -> list[dict[str, Any]]:
     stmt = (
@@ -1546,6 +1990,8 @@ def list_refund_transactions(
         stmt = stmt.where(RefundTransaction.canteen_id == canteen_id)
     if status:
         stmt = stmt.where(RefundTransaction.status == status)
+    if refund_method:
+        stmt = stmt.where(RefundTransaction.refund_method == refund_method.strip().lower())
     rows = db.scalars(stmt).all()
     order_ids = [r.order_id for r in rows]
     order_map = {
@@ -1557,7 +2003,11 @@ def list_refund_transactions(
             "refund_reference": r.refund_reference,
             "order_id": str(r.order_id),
             "order_number": order_map.get(r.order_id),
+            "user_id": str(r.user_id) if r.user_id else None,
             "provider": r.provider,
+            "refund_method": r.refund_method or r.provider or "razorpay",
+            "wallet_transaction_id": str(r.wallet_transaction_id) if r.wallet_transaction_id else None,
+            "is_partial": bool(r.is_partial),
             "original_provider_payment_id": r.original_provider_payment_id,
             "provider_refund_id": r.provider_refund_id,
             "amount": str(r.amount),

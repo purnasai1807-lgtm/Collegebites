@@ -42,10 +42,10 @@ def get_monitoring_dashboard(
 ):
     if canteen_id is not None:
         enforce_canteen_scope(principal, canteen_id)
-    elif principal.user.assigned_canteen_id and not any(
+    elif principal.assigned_canteen_id and not any(
         r in principal.roles for r in (ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN)
     ):
-        canteen_id = principal.user.assigned_canteen_id
+        canteen_id = principal.assigned_canteen_id
     return srs.get_payment_stock_monitoring_dashboard(db, canteen_id=canteen_id)
 
 
@@ -61,10 +61,10 @@ def list_reservations(
 ):
     if canteen_id is not None:
         enforce_canteen_scope(principal, canteen_id)
-    elif principal.user.assigned_canteen_id and not any(
+    elif principal.assigned_canteen_id and not any(
         r in principal.roles for r in (ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN)
     ):
-        canteen_id = principal.user.assigned_canteen_id
+        canteen_id = principal.assigned_canteen_id
     return srs.list_stock_reservations(db, canteen_id=canteen_id, status=status, limit=limit)
 
 
@@ -72,6 +72,7 @@ def list_reservations(
 def list_refunds(
     canteen_id: Optional[UUID] = Query(default=None),
     status: Optional[str] = Query(default=None),
+    method: Optional[str] = Query(default=None),
     limit: int = Query(default=100, ge=1, le=250),
     principal: AuthenticatedPrincipal = Depends(
         require_roles(ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN, ROLE_CANTEEN_MANAGER)
@@ -80,11 +81,11 @@ def list_refunds(
 ):
     if canteen_id is not None:
         enforce_canteen_scope(principal, canteen_id)
-    elif principal.user.assigned_canteen_id and not any(
+    elif principal.assigned_canteen_id and not any(
         r in principal.roles for r in (ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN)
     ):
-        canteen_id = principal.user.assigned_canteen_id
-    return srs.list_refund_transactions(db, canteen_id=canteen_id, status=status, limit=limit)
+        canteen_id = principal.assigned_canteen_id
+    return srs.list_refund_transactions(db, canteen_id=canteen_id, status=status, refund_method=method, limit=limit)
 
 
 @router.get("/orders/{order_id}/timeline")

@@ -1,8 +1,8 @@
 import React, { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Eye, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
+import { Download, Eye, PlusCircle, RefreshCw, RotateCcw, ShieldCheck } from "lucide-react";
 import { api, getApiError } from "../../../api/client";
-import { Badge, Button, Card, Modal, useToast } from "../../../components/ui/Primitives";
+import { Badge, Button, Card, Input, Modal, Select, useToast } from "../../../components/ui/Primitives";
 
 interface MonitorDashboard {
   reservation_ttl_minutes: number;
@@ -18,6 +18,8 @@ interface MonitorDashboard {
     refund_processing: number;
     completed_refunds: number;
     failed_refunds: number;
+    wallet_refunds?: number;
+    razorpay_refunds?: number;
     reconciliation_issues: number;
   };
   recent_events: Array<{
@@ -49,8 +51,14 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
   const { pushToast } = useToast();
   const [resFilter, setResFilter] = useState("");
   const [refFilter, setRefFilter] = useState("");
+  const [refMethodFilter, setRefMethodFilter] = useState("");
   const [busy, setBusy] = useState(false);
   const [timelineOrderId, setTimelineOrderId] = useState<string | null>(null);
+  const [refundModalOpen, setRefundModalOpen] = useState(false);
+  const [rfOrderId, setRfOrderId] = useState("");
+  const [rfAmount, setRfAmount] = useState("");
+  const [rfMethod, setRfMethod] = useState<"wallet" | "razorpay">("wallet");
+  const [rfReason, setRfReason] = useState("Admin-approved eligible refund");
 
   const qs = activeCanteenId ? `?canteen_id=${activeCanteenId}` : "";
 
@@ -71,11 +79,12 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
   });
 
   const { data: refunds = [], refetch: refetchRefs } = useQuery<any[]>({
-    queryKey: ["stock-prot-refs", activeCanteenId, refFilter],
+    queryKey: ["stock-prot-refs", activeCanteenId, refFilter, refMethodFilter],
     queryFn: async () => {
       const p = new URLSearchParams();
       if (activeCanteenId) p.set("canteen_id", activeCanteenId);
       if (refFilter) p.set("status", refFilter);
+      if (refMethodFilter) p.set("method", refMethodFilter);
       return (await api.get(`/stock-protection/refunds?${p.toString()}`)).data;
     },
   });
@@ -120,6 +129,64 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
     }
   };
 
+  const handleExportRefundsCsv = async () => {
+    try {
+      const p = new URLSearchParams();
+      if (activeCanteenId) p.set("canteen_id", activeCanteenId);
+      if (refFilter) p.set("status", refFilter);
+      if (refMethodFilter) p.set("method", refMethodFilter);
+      const res = await api.get(`/admin/refunds/export/csv?${p.toString()}`, { responseType: "blob" });
+      const url = URL.createObjectURL(res.data);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "collegebites-refunds.csv";
+      a.click();
+      URL.revokeObjectURL(url);
+      pushToast("Refund report CSV downloaded.", "success");
+    } catch (err) {
+      pushToast(getApiError(err, "Failed to export refunds CSV"), "error");
+    }
+  };
+
+  const handleCreateManualRefund = async () => {
+    if (!rfOrderId.trim() || !rfReason.trim()) {
+      pushToast("Enter an Order ID and refund reason.", "error");
+      return;
+    }
+    setBusy(true);
+    try {
+      const body: Record<string, unknown> = {
+        order_id: rfOrderId.trim(),
+        method: rfMethod,
+        reason: rfReason.trim(),
+      };
+      if (rfAmount.trim()) body.amount = Number(rfAmount.trim());
+      const res = await api.post("/refunds", body);
+      pushToast(`Refund ${res.data?.refund_reference} created (${res.data?.status}).`, "success");
+      setRefundModalOpen(false);
+      setRfOrderId("");
+      setRfAmount("");
+      refreshAll();
+    } catch (err) {
+      pushToast(getApiError(err, "Could not create refund"), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSwitchToWallet = async (refundId: string) => {
+    setBusy(true);
+    try {
+      const r = await api.post(`/refunds/${refundId}/select-method`, { method: "wallet" });
+      pushToast(`Refund credited to wallet (${r.data?.status}).`, "success");
+      refreshAll();
+    } catch (err) {
+      pushToast(getApiError(err, "Could not switch refund to wallet"), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const c = dash?.counts;
   const kpis = [
     { label: "Active Reservations", value: c?.active_reservations ?? 0, tone: "text-blue-700" },
@@ -132,6 +199,8 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
     { label: "Refund Processing", value: c?.refund_processing ?? 0, tone: "text-blue-700" },
     { label: "Completed Refunds", value: c?.completed_refunds ?? 0, tone: "text-emerald-700" },
     { label: "Failed Refunds", value: c?.failed_refunds ?? 0, tone: "text-red-700" },
+    { label: "Wallet Refunds", value: c?.wallet_refunds ?? 0, tone: "text-emerald-700" },
+    { label: "Razorpay Refunds", value: c?.razorpay_refunds ?? 0, tone: "text-blue-700" },
     { label: "Reconciliation Issues", value: c?.reconciliation_issues ?? 0, tone: "text-red-700" },
   ];
 
@@ -168,11 +237,28 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
 
       <Card className="p-4 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="font-bold text-slate-900">Automatic Refund Transactions ({refunds.length})</h3>
+          <h3 className="font-bold text-slate-900">Unified Refund Transactions ({refunds.length})</h3>
+          <div className="flex flex-wrap gap-1.5">
+            <Button size="sm" variant="outline" onClick={() => void handleExportRefundsCsv()}>
+              <Download className="h-3.5 w-3.5" /> Export CSV
+            </Button>
+            <Button size="sm" variant="primary" onClick={() => setRefundModalOpen(true)}>
+              <PlusCircle className="h-3.5 w-3.5" /> Issue Refund
+            </Button>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap gap-1">
             {["", "REFUND_PENDING", "REFUND_PROCESSING", "REFUNDED", "REFUND_FAILED"].map((st) => (
               <Button key={st || "all"} size="sm" variant={refFilter === st ? "secondary" : "outline"} onClick={() => setRefFilter(st)}>
-                {st || "All"}
+                {st || "All Status"}
+              </Button>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {["", "wallet", "razorpay"].map((m) => (
+              <Button key={m || "allm"} size="sm" variant={refMethodFilter === m ? "secondary" : "outline"} onClick={() => setRefMethodFilter(m)}>
+                {m === "wallet" ? "Wallet" : m === "razorpay" ? "Razorpay" : "All Methods"}
               </Button>
             ))}
           </div>
@@ -186,6 +272,7 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
                 <tr>
                   <th className="py-2 pr-3">Refund Ref</th>
                   <th className="py-2 pr-3">Order</th>
+                  <th className="py-2 pr-3">Method</th>
                   <th className="py-2 pr-3">Amount</th>
                   <th className="py-2 pr-3">Status</th>
                   <th className="py-2 pr-3">Retries</th>
@@ -198,6 +285,12 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
                   <tr key={r.id} className="border-b border-slate-100">
                     <td className="py-2 pr-3 font-mono font-semibold">{r.refund_reference}</td>
                     <td className="py-2 pr-3 font-mono">{r.order_number || r.order_id.slice(0, 8)}</td>
+                    <td className="py-2 pr-3">
+                      <Badge tone={r.refund_method === "wallet" ? "green" : "blue"}>
+                        {r.refund_method || r.provider || "razorpay"}
+                        {r.is_partial ? " (partial)" : ""}
+                      </Badge>
+                    </td>
                     <td className="py-2 pr-3 font-bold">₹{r.amount}</td>
                     <td className="py-2 pr-3">
                       <Badge tone={r.status === "REFUNDED" ? "green" : r.status === "REFUND_FAILED" ? "red" : "amber"}>
@@ -206,13 +299,18 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
                     </td>
                     <td className="py-2 pr-3">{r.retry_count}/{r.max_retries}</td>
                     <td className="py-2 pr-3 max-w-xs truncate">{r.failure_reason || r.reason}</td>
-                    <td className="py-2 flex gap-1.5">
+                    <td className="py-2 flex flex-wrap gap-1.5">
                       <Button size="sm" variant="outline" onClick={() => setTimelineOrderId(r.order_id)}>
                         <Eye className="h-3 w-3" /> Inspect
                       </Button>
                       {r.status !== "REFUNDED" && (
                         <Button size="sm" variant="primary" disabled={busy} onClick={() => void handleRetryRefund(r.id)}>
-                          Retry Refund
+                          Retry
+                        </Button>
+                      )}
+                      {r.status === "REFUND_FAILED" && r.refund_method !== "wallet" && r.user_id && (
+                        <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleSwitchToWallet(r.id)}>
+                          Credit Wallet
                         </Button>
                       )}
                     </td>
@@ -369,6 +467,37 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
         ) : (
           <div className="text-xs text-slate-500">Loading timeline...</div>
         )}
+      </Modal>
+      <Modal open={refundModalOpen} onClose={() => setRefundModalOpen(false)} title="Issue Full or Partial Refund">
+        <div className="space-y-3 text-xs">
+          <div>
+            <label className="mb-1 block font-bold text-slate-700">Order UUID</label>
+            <Input value={rfOrderId} onChange={(e) => setRfOrderId(e.target.value)} placeholder="e.g. 550e8400-e29b-..." />
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div>
+              <label className="mb-1 block font-bold text-slate-700">Partial Amount ₹ (Optional)</label>
+              <Input type="number" min="0.01" step="0.01" value={rfAmount} onChange={(e) => setRfAmount(e.target.value)} placeholder="Blank = full remaining" />
+            </div>
+            <div>
+              <label className="mb-1 block font-bold text-slate-700">Refund Method</label>
+              <Select value={rfMethod} onChange={(e) => setRfMethod(e.target.value as "wallet" | "razorpay")}>
+                <option value="wallet">CollegeBites Wallet (Instant Credit)</option>
+                <option value="razorpay">Original Payment Method (Razorpay)</option>
+              </Select>
+            </div>
+          </div>
+          <div>
+            <label className="mb-1 block font-bold text-slate-700">Reason</label>
+            <Input value={rfReason} onChange={(e) => setRfReason(e.target.value)} placeholder="e.g. Item unavailable — partial refund" />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button size="sm" variant="outline" onClick={() => setRefundModalOpen(false)}>Cancel</Button>
+            <Button size="sm" variant="primary" disabled={busy} onClick={() => void handleCreateManualRefund()}>
+              {busy ? "Processing..." : "Create Refund"}
+            </Button>
+          </div>
+        </div>
       </Modal>
     </div>
   );

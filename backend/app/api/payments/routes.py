@@ -148,6 +148,10 @@ def retry_payment(
     )
 
 
+class SplitPaymentRequest(BaseModel):
+    wallet_amount: Optional[float] = Field(default=None, gt=0)
+
+
 @router.post("/wallet/pay/{order_id}", response_model=OrderOut)
 def pay_with_wallet(
     order_id: UUID,
@@ -155,6 +159,24 @@ def pay_with_wallet(
     db: Session = Depends(get_db),
 ):
     return payment_service.pay_order_with_wallet(db, order_id=order_id, user_id=principal.user.id)
+
+
+@router.post("/split/pay/{order_id}", response_model=OrderOut)
+def pay_with_wallet_razorpay_split(
+    order_id: UUID,
+    payload: Optional[SplitPaymentRequest] = None,
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+):
+    from decimal import Decimal
+
+    wallet_amt = Decimal(str(payload.wallet_amount)) if (payload and payload.wallet_amount is not None) else None
+    return payment_service.initiate_split_payment(
+        db,
+        order_id=order_id,
+        user_id=principal.user.id,
+        wallet_amount=wallet_amt,
+    )
 
 
 @router.post("/counter/collect", response_model=OrderOut)

@@ -276,12 +276,18 @@ export interface Order {
   reservation_expires_at?: string | null;
   cancellation_policy_text?: string | null;
   failure_reason?: string | null;
+  wallet_amount_applied?: string | null;
+  refund_id?: string | null;
+  refund_method?: string | null;
   refund_status?: string | null;
   refund_message?: string | null;
   refund_reference?: string | null;
   refund_amount?: string | null;
+  total_refunded_amount?: string | null;
   refund_reason?: string | null;
   provider_refund_id?: string | null;
+  wallet_transaction_id?: string | null;
+  can_select_refund_method?: boolean;
   created_at: string;
   confirmed_at?: string | null;
   ready_at?: string | null;

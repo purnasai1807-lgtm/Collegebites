@@ -216,12 +216,18 @@ class OrderOut(ORMModel):
     reservation_expires_at: Optional[datetime] = None
     cancellation_policy_text: Optional[str] = None
     failure_reason: Optional[str] = None
+    wallet_amount_applied: Decimal = Decimal("0.00")
+    refund_id: Optional[UUID] = None
+    refund_method: Optional[str] = None
     refund_status: Optional[str] = None
     refund_message: Optional[str] = None
     refund_reference: Optional[str] = None
     refund_amount: Optional[Decimal] = None
+    total_refunded_amount: Optional[Decimal] = None
     refund_reason: Optional[str] = None
     provider_refund_id: Optional[str] = None
+    wallet_transaction_id: Optional[UUID] = None
+    can_select_refund_method: bool = False
     created_at: datetime
     confirmed_at: Optional[datetime]
     accepted_at: Optional[datetime]

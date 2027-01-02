@@ -184,7 +184,15 @@ def _schema_needs_sync(insp) -> bool:
             return True
     if insp.has_table("orders"):
         o_cols = {c["name"] for c in insp.get_columns("orders")}
-        if "failure_reason" not in o_cols or "portion_deducted" not in o_cols:
+        if any(col not in o_cols for col in ("failure_reason", "portion_deducted", "wallet_amount_applied", "wallet_debit_reference")):
+            return True
+    if insp.has_table("wallet_transactions"):
+        wt_cols = {c["name"] for c in insp.get_columns("wallet_transactions")}
+        if any(col not in wt_cols for col in ("balance_before", "status")):
+            return True
+    if insp.has_table("refund_transactions"):
+        rt_cols = {c["name"] for c in insp.get_columns("refund_transactions")}
+        if any(col not in rt_cols for col in ("refund_method", "user_id", "wallet_transaction_id", "is_partial")):
             return True
     return False
 
@@ -732,12 +740,46 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
             for col_name, col_def in (
                 ("failure_reason", "VARCHAR(255)"),
                 ("portion_deducted", f"BOOLEAN NOT NULL DEFAULT {bool_false}"),
+                ("wallet_amount_applied", "NUMERIC(12, 2) NOT NULL DEFAULT 0.00"),
+                ("wallet_debit_reference", "VARCHAR(140)"),
             ):
                 if col_name not in o_cols:
                     if dialect == "postgresql":
                         conn.execute(text(f"ALTER TABLE orders ADD COLUMN IF NOT EXISTS {col_name} {col_def}"))
                     else:
                         conn.execute(text(f"ALTER TABLE orders ADD COLUMN {col_name} {col_def}"))
+        if insp.has_table("wallet_transactions"):
+            wt_cols = {c["name"] for c in insp.get_columns("wallet_transactions")}
+            for col_name, col_def in (
+                ("balance_before", "NUMERIC(12, 2)"),
+                ("status", "VARCHAR(24) NOT NULL DEFAULT 'COMPLETED'"),
+            ):
+                if col_name not in wt_cols:
+                    if dialect == "postgresql":
+                        conn.execute(text(f"ALTER TABLE wallet_transactions ADD COLUMN IF NOT EXISTS {col_name} {col_def}"))
+                    else:
+                        conn.execute(text(f"ALTER TABLE wallet_transactions ADD COLUMN {col_name} {col_def}"))
+        if insp.has_table("refund_transactions"):
+            rt_cols = {c["name"] for c in insp.get_columns("refund_transactions")}
+            bool_false = "FALSE" if dialect == "postgresql" else "0"
+            for col_name, col_def in (
+                ("user_id", f"{uuid_type} REFERENCES users(id) ON DELETE SET NULL"),
+                ("refund_method", "VARCHAR(32) NOT NULL DEFAULT 'razorpay'"),
+                ("wallet_transaction_id", f"{uuid_type} REFERENCES wallet_transactions(id) ON DELETE SET NULL"),
+                ("is_partial", f"BOOLEAN NOT NULL DEFAULT {bool_false}"),
+            ):
+                if col_name not in rt_cols:
+                    if dialect == "postgresql":
+                        conn.execute(text(f"ALTER TABLE refund_transactions ADD COLUMN IF NOT EXISTS {col_name} {col_def}"))
+                    else:
+                        conn.execute(text(f"ALTER TABLE refund_transactions ADD COLUMN {col_name} {col_def}"))
+            if dialect == "postgresql":
+                conn.execute(text("ALTER TABLE refund_transactions DROP CONSTRAINT IF EXISTS uq_refund_order_provider_payment"))
+                conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_refund_tx_wallet_transaction_id ON refund_transactions (wallet_transaction_id)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_refund_tx_order_payment ON refund_transactions (order_id, original_provider_payment_id)"))
+            else:
+                conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_refund_tx_wallet_transaction_id ON refund_transactions (wallet_transaction_id)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_refund_tx_order_payment ON refund_transactions (order_id, original_provider_payment_id)"))
 
 
 def ensure_default_college_owner_if_missing(target_engine: Engine) -> bool:

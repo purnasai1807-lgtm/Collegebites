@@ -385,9 +385,14 @@ export const MyOrdersPage: React.FC = () => {
                   <Badge tone={o.status === "COMPLETED" || o.status === "READY" ? "green" : "blue"}>
                     Order: {o.status}
                   </Badge>
-                  <Badge tone={o.payment_status === "CONFIRMED" ? "green" : "amber"}>
+                  <Badge tone={o.payment_status === "CONFIRMED" ? "green" : o.payment_status === "REFUNDED" ? "blue" : "amber"}>
                     Payment: {o.payment_status}
                   </Badge>
+                  {o.refund_status && o.refund_status !== "NOT_REQUIRED" && (
+                    <Badge tone={o.refund_status === "REFUNDED" || o.refund_status === "COMPLETED" ? "green" : o.refund_status === "REFUND_FAILED" ? "red" : "amber"}>
+                      Refund: {o.refund_status}{o.refund_method ? ` (${o.refund_method})` : ""}{o.refund_amount ? ` ₹${o.refund_amount}` : ""}
+                    </Badge>
+                  )}
                 </div>
                 <div className="mt-1 text-xs text-slate-500">
                   {o.canteen_name} / {o.counter_name} • {new Date(o.created_at).toLocaleString()} •{" "}

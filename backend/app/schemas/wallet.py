@@ -25,7 +25,9 @@ class WalletTransactionOut(ORMModel):
     entry_type: str
     direction: str
     amount: Decimal
+    balance_before: Optional[Decimal] = None
     balance_after: Decimal
+    status: str = "COMPLETED"
     reference: str
     order_id: Optional[UUID] = None
     payment_id: Optional[UUID] = None

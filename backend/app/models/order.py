@@ -163,6 +163,8 @@ class Order(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     failure_reason: Mapped[Optional[str]] = mapped_column(String(255))
     inventory_deducted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     portion_deducted: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=false())
+    wallet_amount_applied: Mapped[Decimal] = mapped_column(Money, nullable=False, default=Decimal("0.00"), server_default="0.00")
+    wallet_debit_reference: Mapped[Optional[str]] = mapped_column(String(140), nullable=True)
 
     items: Mapped[list["OrderItem"]] = relationship(back_populates="order", cascade="all, delete-orphan")
     status_history: Mapped[list["OrderStatusHistory"]] = relationship(back_populates="order", cascade="all, delete-orphan")

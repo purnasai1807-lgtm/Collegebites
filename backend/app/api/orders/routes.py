@@ -228,6 +228,28 @@ def get_order(
     )
 
 
+@router.post("/{order_id}/confirm", response_model=OrderOut)
+def confirm_order_payment(
+    order_id: UUID,
+    guest_token: Optional[str] = Query(default=None),
+    x_guest_token: Optional[str] = Header(default=None),
+    principal: Optional[AuthenticatedPrincipal] = Depends(get_optional_principal),
+    db: Session = Depends(get_db),
+):
+    """Idempotent server-side confirmation check against Razorpay / database payment state."""
+    from app.services import payment_service
+
+    is_staff = bool(principal and principal.has_role(*STAFF_ROLES))
+    return payment_service.sync_razorpay_order_payment(
+        db,
+        order_id,
+        user_id=principal.user.id if principal else None,
+        is_staff=is_staff,
+        staff_canteen_id=_staff_scoped_canteen(principal),
+        guest_access_token=guest_token or x_guest_token,
+    )
+
+
 @router.post("/{order_id}/cancel", response_model=OrderOut)
 def cancel_order(
     order_id: UUID,

@@ -4,7 +4,7 @@ from typing import Any, Optional
 from uuid import UUID
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -75,21 +75,32 @@ def credit_wallet(
     if existing_tx:
         return wallet, existing_tx, False
 
-    new_balance = _q2(wallet.balance + amt)
+    # Atomic relative UPDATE prevents lost credits under concurrent top-ups/refunds
+    upd = db.execute(
+        update(Wallet)
+        .where(Wallet.id == wallet.id)
+        .values(balance=Wallet.balance + amt)
+    )
+    if int(upd.rowcount or 0) != 1:
+        raise HTTPException(status_code=500, detail="Unable to credit wallet atomically")
+    db.refresh(wallet)
+    new_balance = _q2(wallet.balance)
+    balance_before = _q2(new_balance - amt)
     tx = WalletTransaction(
         wallet_id=wallet.id,
         user_id=user_id,
         entry_type=entry_type,
         direction="credit",
         amount=amt,
+        balance_before=balance_before,
         balance_after=new_balance,
+        status="COMPLETED",
         reference=clean_ref,
         order_id=order_id,
         payment_id=payment_id,
         description=(description or f"Wallet {entry_type}")[:255],
         metadata_json=metadata_json or {},
     )
-    wallet.balance = new_balance
     db.add(tx)
     db.flush()
     return wallet, tx, True
@@ -128,27 +139,44 @@ def debit_wallet(
     if existing_tx:
         return wallet, existing_tx, False
 
-    if wallet.balance < amt:
+    balance_before = _q2(wallet.balance)
+    if balance_before < amt:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Insufficient wallet balance (available: ₹{balance_before:.2f}, required: ₹{amt:.2f})",
+        )
+
+    # Atomic conditional UPDATE prevents concurrent double-spend across both PostgreSQL and SQLite
+    # (in addition to row-level SELECT ... FOR UPDATE locking on PostgreSQL).
+    upd = db.execute(
+        update(Wallet)
+        .where(Wallet.id == wallet.id, Wallet.balance >= amt)
+        .values(balance=Wallet.balance - amt)
+    )
+    if int(upd.rowcount or 0) != 1:
+        db.refresh(wallet)
         raise HTTPException(
             status_code=400,
             detail=f"Insufficient wallet balance (available: ₹{wallet.balance:.2f}, required: ₹{amt:.2f})",
         )
-
-    new_balance = _q2(wallet.balance - amt)
+    db.refresh(wallet)
+    new_balance = _q2(wallet.balance)
+    balance_before = _q2(new_balance + amt)
     tx = WalletTransaction(
         wallet_id=wallet.id,
         user_id=user_id,
         entry_type=entry_type,
         direction="debit",
         amount=amt,
+        balance_before=balance_before,
         balance_after=new_balance,
+        status="COMPLETED",
         reference=clean_ref,
         order_id=order_id,
         payment_id=payment_id,
         description=(description or "Order purchase")[:255],
         metadata_json=metadata_json or {},
     )
-    wallet.balance = new_balance
     db.add(tx)
     db.flush()
     return wallet, tx, True

@@ -267,6 +267,7 @@ export const OrderTrackingPage: React.FC = () => {
   const [qrModalOpen, setQrModalOpen] = useState(false);
   const [downloadingQr, setDownloadingQr] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [selectingMethod, setSelectingMethod] = useState<string | null>(null);
   const qrCardSvgWrapRef = useRef<HTMLDivElement | null>(null);
   const [notifPerm, setNotifPerm] = useState<string>(() =>
     typeof window !== "undefined" && "Notification" in window ? Notification.permission : "unsupported"
@@ -804,9 +805,71 @@ export const OrderTrackingPage: React.FC = () => {
                   {order.refund_amount && (
                     <Badge tone="blue">Amount: ₹{order.refund_amount}</Badge>
                   )}
+                  {order.refund_method && (
+                    <Badge tone="slate">
+                      Method: {order.refund_method === "wallet" ? "CollegeBites Wallet" : "Original Payment Method"}
+                    </Badge>
+                  )}
                 </div>
                 {order.refund_reason && (
                   <p className="text-xs text-amber-900/80">{order.refund_reason}</p>
+                )}
+                {order.can_select_refund_method && order.refund_id && !order.is_guest && (
+                  <div className="mt-3 rounded-xl border border-[#76010d]/25 bg-white p-3.5 space-y-2.5">
+                    <div className="text-xs font-extrabold text-[#380106]">Choose your refund method</div>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <button
+                        type="button"
+                        disabled={Boolean(selectingMethod)}
+                        onClick={async () => {
+                          setSelectingMethod("wallet");
+                          try {
+                            await api.post(`/refunds/${order.refund_id}/select-method`, { method: "wallet" });
+                            pushToast("Refund credited instantly to your CollegeBites Wallet!", "success");
+                            qc.invalidateQueries({ queryKey: ["wallet"] });
+                            qc.invalidateQueries({ queryKey: ["wallet-transactions"] });
+                            void refetch();
+                          } catch (err) {
+                            pushToast(getApiError(err, "Could not credit wallet refund"), "error");
+                          } finally {
+                            setSelectingMethod(null);
+                          }
+                        }}
+                        className="rounded-xl border border-[#76010d]/30 bg-[#fdf8f0] p-3 text-left transition hover:border-[#76010d]"
+                      >
+                        <div className="text-xs font-extrabold text-[#76010d]">
+                          {selectingMethod === "wallet" ? "Crediting Wallet..." : "Option 1: CollegeBites Wallet"}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-slate-600">
+                          Receive your refund as CollegeBites wallet credit for future orders.
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(selectingMethod)}
+                        onClick={async () => {
+                          setSelectingMethod("razorpay");
+                          try {
+                            await api.post(`/refunds/${order.refund_id}/select-method`, { method: "razorpay" });
+                            pushToast("Refund requested to your original payment method.", "info");
+                            void refetch();
+                          } catch (err) {
+                            pushToast(getApiError(err, "Could not initiate Razorpay refund"), "error");
+                          } finally {
+                            setSelectingMethod(null);
+                          }
+                        }}
+                        className="rounded-xl border border-slate-200 bg-white p-3 text-left transition hover:border-slate-400"
+                      >
+                        <div className="text-xs font-extrabold text-slate-900">
+                          {selectingMethod === "razorpay" ? "Submitting..." : "Option 2: Original Payment Method"}
+                        </div>
+                        <div className="mt-0.5 text-[11px] text-slate-600">
+                          Receive your refund through your original payment method. Bank processing time applies.
+                        </div>
+                      </button>
+                    </div>
+                  </div>
                 )}
                 <p className="text-xs text-amber-900/80">
                   No pickup token was generated for this order. Your refund is tracked automatically until confirmed.

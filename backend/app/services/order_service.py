@@ -304,6 +304,13 @@ def _serialize_order_with_maps(
         reservation_expires_at=_utc((reservation_refund_summary or {}).get("reservation_expires_at")),
         cancellation_policy_text=policy_text,
         failure_reason=getattr(order, "failure_reason", None),
+        wallet_amount_applied=Decimal(str(getattr(order, "wallet_amount_applied", Decimal("0.00")) or "0.00")).quantize(Decimal("0.01")),
+        refund_id=(reservation_refund_summary or {}).get("refund_id"),
+        refund_method=(
+            refund_row.refund_method
+            if refund_row is not None
+            else (reservation_refund_summary or {}).get("refund_method")
+        ),
         refund_status=(
             refund_row.status
             if refund_row is not None
@@ -315,8 +322,11 @@ def _serialize_order_with_maps(
         ),
         refund_reference=(reservation_refund_summary or {}).get("refund_reference"),
         refund_amount=(reservation_refund_summary or {}).get("refund_amount"),
+        total_refunded_amount=(reservation_refund_summary or {}).get("total_refunded_amount"),
         refund_reason=(reservation_refund_summary or {}).get("refund_reason"),
         provider_refund_id=(reservation_refund_summary or {}).get("provider_refund_id"),
+        wallet_transaction_id=(reservation_refund_summary or {}).get("wallet_transaction_id"),
+        can_select_refund_method=bool((reservation_refund_summary or {}).get("can_select_refund_method", False)),
         refund_message=(
             (
                 "Full amount credited to your wallet."
@@ -442,11 +452,20 @@ def serialize_orders_batch(
                 "reservation_code": res_map[o.id].reservation_code if o.id in res_map else None,
                 "reservation_status": res_map[o.id].status if o.id in res_map else None,
                 "reservation_expires_at": res_map[o.id].expires_at if o.id in res_map else None,
+                "refund_id": str(rf_tx_map[o.id].id) if o.id in rf_tx_map else None,
+                "refund_method": rf_tx_map[o.id].refund_method if o.id in rf_tx_map else None,
                 "refund_status": rf_tx_map[o.id].status if o.id in rf_tx_map else "NOT_REQUIRED",
                 "refund_reference": rf_tx_map[o.id].refund_reference if o.id in rf_tx_map else None,
                 "refund_amount": rf_tx_map[o.id].amount if o.id in rf_tx_map else None,
+                "total_refunded_amount": rf_tx_map[o.id].amount if o.id in rf_tx_map else None,
                 "refund_reason": rf_tx_map[o.id].reason if o.id in rf_tx_map else None,
                 "provider_refund_id": rf_tx_map[o.id].provider_refund_id if o.id in rf_tx_map else None,
+                "wallet_transaction_id": str(rf_tx_map[o.id].wallet_transaction_id) if (o.id in rf_tx_map and rf_tx_map[o.id].wallet_transaction_id) else None,
+                "can_select_refund_method": bool(
+                    o.id in rf_tx_map
+                    and rf_tx_map[o.id].status in ("REFUND_PENDING", "REFUND_FAILED")
+                    and not (rf_tx_map[o.id].status == "REFUND_PROCESSING" and rf_tx_map[o.id].provider_refund_id)
+                ),
             },
         )
         for o in orders

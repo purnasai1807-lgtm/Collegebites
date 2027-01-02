@@ -37,6 +37,7 @@ from app.api.promotions.routes import router as promotions_router
 from app.api.qr.routes import router as qr_router
 from app.api.queue.routes import router as queue_router
 from app.api.realtime.routes import router as realtime_router
+from app.api.refunds.routes import router as refunds_router
 from app.api.reordering.routes import router as reordering_router
 from app.api.reports.routes import router as reports_router
 from app.api.security.routes import router as security_router
@@ -62,6 +63,7 @@ api_router.include_router(orders_router)
 api_router.include_router(payments_router)
 api_router.include_router(stock_protection_router)
 api_router.include_router(wallet_router)
+api_router.include_router(refunds_router)
 api_router.include_router(custom_qr_router)
 api_router.include_router(tokens_router)
 api_router.include_router(printing_router)

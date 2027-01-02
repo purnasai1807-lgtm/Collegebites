@@ -81,16 +81,19 @@ class ReservationItem(Base, UUIDPrimaryKeyMixin, TimestampMixin):
 class RefundTransaction(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     __tablename__ = "refund_transactions"
     __table_args__ = (
-        UniqueConstraint("order_id", "original_provider_payment_id", name="uq_refund_order_provider_payment"),
         CheckConstraint("amount >= 0", name="ck_refund_transactions_amount_nonneg"),
         Index("ix_refund_tx_status_retry", "status", "next_retry_at"),
         Index("ix_refund_tx_canteen_status", "canteen_id", "status"),
+        Index("ix_refund_tx_order_payment", "order_id", "original_provider_payment_id"),
     )
 
     refund_reference: Mapped[str] = mapped_column(String(64), nullable=False, unique=True, index=True)
     idempotency_key: Mapped[str] = mapped_column(String(160), nullable=False, unique=True, index=True)
     order_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("orders.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    user_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
     payment_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         ForeignKey("payments.id", ondelete="SET NULL"), nullable=True, index=True
@@ -102,6 +105,13 @@ class RefundTransaction(Base, UUIDPrimaryKeyMixin, TimestampMixin):
         ForeignKey("canteens.id", ondelete="CASCADE"), nullable=False, index=True
     )
     provider: Mapped[str] = mapped_column(String(32), nullable=False, default="razorpay")
+    refund_method: Mapped[str] = mapped_column(String(32), nullable=False, default="razorpay", server_default="razorpay")
+    wallet_transaction_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        ForeignKey("wallet_transactions.id", ondelete="SET NULL"), nullable=True, unique=True
+    )
+    is_partial: Mapped[bool] = mapped_column(
+        default=False, server_default="false", nullable=False
+    )
     original_provider_payment_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, index=True)
     provider_refund_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, unique=True)
     amount: Mapped[Decimal] = mapped_column(Money, nullable=False)

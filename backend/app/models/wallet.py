@@ -57,7 +57,9 @@ class WalletTransaction(Base, UUIDPrimaryKeyMixin):
     entry_type: Mapped[str] = mapped_column(String(24), nullable=False)  # topup | purchase | refund
     direction: Mapped[str] = mapped_column(String(12), nullable=False)  # credit | debit
     amount: Mapped[Decimal] = mapped_column(Money, nullable=False)
+    balance_before: Mapped[Optional[Decimal]] = mapped_column(Money, nullable=True)
     balance_after: Mapped[Decimal] = mapped_column(Money, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="COMPLETED", server_default="COMPLETED")
     reference: Mapped[str] = mapped_column(String(140), nullable=False)
     order_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         ForeignKey("orders.id", ondelete="SET NULL"), index=True
