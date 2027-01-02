@@ -268,6 +268,9 @@ export const OrderTrackingPage: React.FC = () => {
   const [downloadingQr, setDownloadingQr] = useState(false);
   const [busy, setBusy] = useState(false);
   const [selectingMethod, setSelectingMethod] = useState<string | null>(null);
+  const [refundModalOpen, setRefundModalOpen] = useState(false);
+  const [reqRefundMethod, setReqRefundMethod] = useState<"wallet" | "razorpay">("wallet");
+  const [reqRefundReason, setReqRefundReason] = useState("");
   const qrCardSvgWrapRef = useRef<HTMLDivElement | null>(null);
   const [notifPerm, setNotifPerm] = useState<string>(() =>
     typeof window !== "undefined" && "Notification" in window ? Notification.permission : "unsupported"
@@ -824,13 +827,17 @@ export const OrderTrackingPage: React.FC = () => {
                         onClick={async () => {
                           setSelectingMethod("wallet");
                           try {
-                            await api.post(`/refunds/${order.refund_id}/select-method`, { method: "wallet" });
-                            pushToast("Refund credited instantly to your CollegeBites Wallet!", "success");
-                            qc.invalidateQueries({ queryKey: ["wallet"] });
-                            qc.invalidateQueries({ queryKey: ["wallet-transactions"] });
+                            const res = await api.post(`/refunds/${order.refund_id}/select-method`, { method: "wallet" });
+                            if (res.data?.status === "REFUNDED") {
+                              pushToast("Refund credited instantly to your CollegeBites Wallet!", "success");
+                              qc.invalidateQueries({ queryKey: ["wallet"] });
+                              qc.invalidateQueries({ queryKey: ["wallet-transactions"] });
+                            } else {
+                              pushToast("Refund preference updated to CollegeBites Wallet (awaiting admin approval).", "info");
+                            }
                             void refetch();
                           } catch (err) {
-                            pushToast(getApiError(err, "Could not credit wallet refund"), "error");
+                            pushToast(getApiError(err, "Could not update refund method"), "error");
                           } finally {
                             setSelectingMethod(null);
                           }
@@ -986,6 +993,23 @@ export const OrderTrackingPage: React.FC = () => {
             {order.items.length > 0 && (
               <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleReorderOrder()}>
                 <RotateCcw className="h-3.5 w-3.5" /> Reorder
+              </Button>
+            )}
+            {user &&
+              !order.is_guest &&
+              ["CONFIRMED", "PAID", "PARTIALLY_REFUNDED"].includes(order.payment_status) &&
+              (!order.refund_status || ["NOT_REQUIRED", "REJECTED"].includes(order.refund_status)) && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => {
+                  setReqRefundMethod("wallet");
+                  setReqRefundReason("");
+                  setRefundModalOpen(true);
+                }}
+              >
+                <RotateCcw className="h-3.5 w-3.5" /> Request Refund
               </Button>
             )}
             {["PAYMENT_PENDING", "PLACED", "ACCEPTED"].includes(order.status) && (
@@ -1212,6 +1236,101 @@ export const OrderTrackingPage: React.FC = () => {
             </div>
           </div>
         )}
+      </Modal>
+
+      <Modal
+        open={refundModalOpen}
+        onClose={() => setRefundModalOpen(false)}
+        title={`Request Refund • ${order.order_number}`}
+      >
+        <div className="space-y-4 text-xs">
+          <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-950">
+            Your request for up to <strong>₹{order.total_amount}</strong> will be submitted for admin review (status: <strong>REFUND_PENDING</strong>). No money is deducted or credited until approved.
+          </div>
+          <div className="space-y-2">
+            <div className="font-bold text-slate-900">Choose your refund method</div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => setReqRefundMethod("wallet")}
+                className={`rounded-xl border p-3 text-left transition ${
+                  reqRefundMethod === "wallet"
+                    ? "border-[#76010d] bg-[#fdf8f0] ring-1 ring-[#76010d]"
+                    : "border-slate-200 bg-white hover:border-slate-300"
+                }`}
+              >
+                <div className="font-extrabold text-[#76010d]">Option 1: CollegeBites Wallet</div>
+                <div className="mt-0.5 text-[11px] text-slate-600">
+                  Receive your refund as CollegeBites wallet credit for future orders once approved.
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setReqRefundMethod("razorpay")}
+                className={`rounded-xl border p-3 text-left transition ${
+                  reqRefundMethod === "razorpay"
+                    ? "border-[#76010d] bg-[#fdf8f0] ring-1 ring-[#76010d]"
+                    : "border-slate-200 bg-white hover:border-slate-300"
+                }`}
+              >
+                <div className="font-extrabold text-slate-900">Option 2: Original Payment Method</div>
+                <div className="mt-0.5 text-[11px] text-slate-600">
+                  Receive your refund through your original payment method after approval. Bank processing time applies.
+                </div>
+              </button>
+            </div>
+          </div>
+          <div className="space-y-2">
+            <label className="block font-bold text-slate-900">Reason for Refund</label>
+            <div className="flex flex-wrap gap-1.5">
+              {["Item unavailable", "Wrong item received", "Order delayed", "Quality issue"].map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => setReqRefundReason(preset)}
+                  className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:border-[#76010d]"
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+            <textarea
+              rows={3}
+              value={reqRefundReason}
+              onChange={(e) => setReqRefundReason(e.target.value)}
+              placeholder="Explain why you are requesting a refund..."
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs text-slate-900 focus:border-[#76010d] focus:outline-none"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button size="sm" variant="outline" onClick={() => setRefundModalOpen(false)}>Cancel</Button>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={busy || reqRefundReason.trim().length < 3}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  const res = await api.post("/refunds/request", {
+                    order_id: order.id,
+                    method: reqRefundMethod,
+                    reason: reqRefundReason.trim(),
+                  });
+                  pushToast(`Refund request ${res.data?.refund_reference} submitted for admin review.`, "success");
+                  setRefundModalOpen(false);
+                  qc.invalidateQueries({ queryKey: ["my-refunds"] });
+                  void refetch();
+                } catch (err) {
+                  pushToast(getApiError(err, "Could not submit refund request"), "error");
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              {busy ? "Submitting..." : "Submit Refund Request"}
+            </Button>
+          </div>
+        </div>
       </Modal>
 
       <ConfirmModal

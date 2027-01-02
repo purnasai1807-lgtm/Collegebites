@@ -288,6 +288,7 @@ export interface Order {
   provider_refund_id?: string | null;
   wallet_transaction_id?: string | null;
   can_select_refund_method?: boolean;
+  refund_requires_admin_approval?: boolean;
   created_at: string;
   confirmed_at?: string | null;
   ready_at?: string | null;

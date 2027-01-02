@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowDownLeft, ArrowUpRight, ShieldCheck, Wallet as WalletIcon } from "lucide-react";
+import { Link } from "react-router-dom";
+import { ArrowDownLeft, ArrowUpRight, RotateCcw, ShieldCheck, Wallet as WalletIcon } from "lucide-react";
 import { api, getApiError } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import { openRazorpayCustomCheckout } from "../../utils/razorpay";
@@ -161,6 +162,18 @@ export const WalletPage: React.FC = () => {
         <p className="text-[11px] text-slate-500">
           Note: Separate from Meal Plans and Loyalty Points. Wallet credits cannot be withdrawn or transferred.
         </p>
+      </Card>
+
+      <Card className="p-4 flex flex-wrap items-center justify-between gap-3 border-[#76010d]/20 bg-[#fdf8f0]">
+        <div className="text-xs text-slate-700">
+          <div className="font-extrabold text-[#380106]">Need a refund for a paid order?</div>
+          <div>Submit a refund request and choose CollegeBites Wallet or Original Payment Method.</div>
+        </div>
+        <Link to="/orders?tab=refunds">
+          <Button size="sm" variant="outline">
+            <RotateCcw className="h-3.5 w-3.5" /> My Refunds
+          </Button>
+        </Link>
       </Card>
 
       <Card className="p-5 space-y-3">

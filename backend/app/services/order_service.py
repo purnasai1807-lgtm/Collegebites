@@ -327,6 +327,7 @@ def _serialize_order_with_maps(
         provider_refund_id=(reservation_refund_summary or {}).get("provider_refund_id"),
         wallet_transaction_id=(reservation_refund_summary or {}).get("wallet_transaction_id"),
         can_select_refund_method=bool((reservation_refund_summary or {}).get("can_select_refund_method", False)),
+        refund_requires_admin_approval=bool((reservation_refund_summary or {}).get("refund_requires_admin_approval", False)),
         refund_message=(
             (
                 "Full amount credited to your wallet."
@@ -465,6 +466,11 @@ def serialize_orders_batch(
                     o.id in rf_tx_map
                     and rf_tx_map[o.id].status in ("REFUND_PENDING", "REFUND_FAILED")
                     and not (rf_tx_map[o.id].status == "REFUND_PROCESSING" and rf_tx_map[o.id].provider_refund_id)
+                ),
+                "refund_requires_admin_approval": bool(
+                    o.id in rf_tx_map
+                    and rf_tx_map[o.id].status == "REFUND_PENDING"
+                    and str(rf_tx_map[o.id].idempotency_key or "").startswith("user_req:")
                 ),
             },
         )

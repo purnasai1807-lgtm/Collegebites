@@ -228,6 +228,7 @@ class OrderOut(ORMModel):
     provider_refund_id: Optional[str] = None
     wallet_transaction_id: Optional[UUID] = None
     can_select_refund_method: bool = False
+    refund_requires_admin_approval: bool = False
     created_at: datetime
     confirmed_at: Optional[datetime]
     accepted_at: Optional[datetime]

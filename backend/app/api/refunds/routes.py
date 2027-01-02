@@ -45,6 +45,16 @@ class SelectRefundMethodIn(BaseModel):
     method: str = Field(pattern="^(wallet|razorpay)$")
 
 
+class UserRefundRequestIn(BaseModel):
+    order_id: UUID
+    method: str = Field(default="wallet", pattern="^(wallet|razorpay)$")
+    reason: str = Field(min_length=3, max_length=255)
+
+
+class RejectRefundIn(BaseModel):
+    reason: str = Field(min_length=3, max_length=240)
+
+
 def _serialize_refund(r: RefundTransaction, order_number: Optional[str] = None) -> dict:
     return {
         "id": str(r.id),
@@ -108,6 +118,35 @@ def get_reservation(
             for i in res.items
         ],
     }
+
+
+@router.post("/refunds/request", status_code=201)
+def user_request_refund(
+    payload: UserRefundRequestIn,
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+):
+    """Logged-in user submits a refund request for admin review (never self-approves payout)."""
+    refund = srs.submit_user_refund_request(
+        db,
+        order_id=payload.order_id,
+        user_id=principal.user.id,
+        method=payload.method,
+        reason=payload.reason,
+    )
+    order = db.get(Order, refund.order_id)
+    out = _serialize_refund(refund, order.order_number if order else None)
+    out["requires_admin_approval"] = True
+    return out
+
+
+@router.get("/refunds/my")
+def list_my_refunds(
+    limit: int = Query(default=100, ge=1, le=200),
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+):
+    return srs.list_user_refund_transactions(db, user_id=principal.user.id, limit=limit)
 
 
 @router.post("/refunds", status_code=201)
@@ -198,6 +237,42 @@ def admin_list_refunds(
         refund_method=method,
         limit=limit,
     )
+
+
+@router.post("/admin/refunds/{refund_id}/approve")
+def admin_approve_refund(
+    refund_id: UUID,
+    principal: AuthenticatedPrincipal = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    refund = db.get(RefundTransaction, refund_id)
+    if refund is None:
+        raise HTTPException(status_code=404, detail="Refund transaction not found")
+    enforce_canteen_scope(principal, refund.canteen_id)
+    updated = srs.approve_pending_refund(db, refund_id=refund_id, actor_user_id=principal.user.id)
+    order = db.get(Order, updated.order_id)
+    return _serialize_refund(updated, order.order_number if order else None)
+
+
+@router.post("/admin/refunds/{refund_id}/reject")
+def admin_reject_refund(
+    refund_id: UUID,
+    payload: RejectRefundIn,
+    principal: AuthenticatedPrincipal = Depends(require_roles(*ADMIN_ROLES)),
+    db: Session = Depends(get_db),
+):
+    refund = db.get(RefundTransaction, refund_id)
+    if refund is None:
+        raise HTTPException(status_code=404, detail="Refund transaction not found")
+    enforce_canteen_scope(principal, refund.canteen_id)
+    updated = srs.reject_pending_refund(
+        db,
+        refund_id=refund_id,
+        reason=payload.reason,
+        actor_user_id=principal.user.id,
+    )
+    order = db.get(Order, updated.order_id)
+    return _serialize_refund(updated, order.order_number if order else None)
 
 
 @router.post("/admin/refunds/{refund_id}/retry")

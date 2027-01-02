@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Download, Eye, Lock, Receipt, RotateCcw, Search } from "lucide-react";
 import { api, getApiError } from "../../api/client";
@@ -31,14 +31,36 @@ interface PrivateReceiptSummary {
   created_at?: string;
 }
 
+interface UserRefundRow {
+  id: string;
+  refund_reference: string;
+  order_id: string;
+  order_number?: string | null;
+  refund_method: "wallet" | "razorpay" | string;
+  is_partial?: boolean;
+  provider_refund_id?: string | null;
+  wallet_transaction_id?: string | null;
+  amount: string;
+  reason: string;
+  status: string;
+  requires_admin_approval?: boolean;
+  failure_reason?: string | null;
+  initiated_at?: string | null;
+  completed_at?: string | null;
+}
+
 export const MyOrdersPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const qc = useQueryClient();
   const { pushToast } = useToast();
   const { user, guestOrderTokens, saveGuestOrderToken, setSelectedCanteen } = useAppStore();
   const isOnline = useOfflineStore((s) => s.isOnline);
 
-  const [viewMode, setViewMode] = useState<"receipts" | "orders">("receipts");
+  const initialTab = searchParams.get("tab");
+  const [viewMode, setViewMode] = useState<"receipts" | "orders" | "refunds">(
+    initialTab === "refunds" ? "refunds" : initialTab === "orders" ? "orders" : "receipts"
+  );
   const [historyFilter, setHistoryFilter] = useState<"all" | "active" | "completed" | "cancelled">("all");
   const [historySearch, setHistorySearch] = useState("");
   const [selectedReceipt, setSelectedReceipt] = useState<ReceiptSnapshot | null>(null);
@@ -62,6 +84,30 @@ export const MyOrdersPage: React.FC = () => {
       fetchWithOfflineCache(`receipt:my:${user?.id}`, async () => (await api.get("/tokens/receipts/my")).data),
     refetchInterval: isOnline ? 20000 : false,
   });
+
+  const { data: myRefunds = [], isLoading: refundsLoading, refetch: refetchMyRefunds } = useQuery<UserRefundRow[]>({
+    queryKey: ["my-refunds", user?.id],
+    enabled: Boolean(user?.id),
+    queryFn: async () => (await api.get("/refunds/my")).data,
+    refetchInterval: isOnline ? 20000 : false,
+  });
+
+  const handleSwitchRefundMethod = async (refundId: string, method: "wallet" | "razorpay") => {
+    try {
+      const res = await api.post(`/refunds/${refundId}/select-method`, { method });
+      pushToast(
+        res.data?.status === "REFUNDED"
+          ? "Refund credited to your CollegeBites Wallet!"
+          : `Preferred method updated to ${method === "wallet" ? "CollegeBites Wallet" : "Original Payment Method"}.`,
+        "success"
+      );
+      void refetchMyRefunds();
+      qc.invalidateQueries({ queryKey: ["wallet"] });
+      qc.invalidateQueries({ queryKey: ["wallet-transactions"] });
+    } catch (err) {
+      pushToast(getApiError(err, "Could not update refund method"), "error");
+    }
+  };
 
   const handleReorder = async (o: Order) => {
     try {
@@ -260,6 +306,13 @@ export const MyOrdersPage: React.FC = () => {
           >
             My Orders ({orders.length})
           </Button>
+          <Button
+            size="sm"
+            variant={viewMode === "refunds" ? "primary" : "outline"}
+            onClick={() => setViewMode("refunds")}
+          >
+            <RotateCcw className="h-3.5 w-3.5" /> My Refunds ({myRefunds.length})
+          </Button>
         </div>
       </div>
 
@@ -298,7 +351,90 @@ export const MyOrdersPage: React.FC = () => {
         </div>
       </div>
 
-      {viewMode === "receipts" ? (
+      {viewMode === "refunds" ? (
+        refundsLoading ? (
+          <BrandLoadingState message="Loading your refund requests..." />
+        ) : myRefunds.length === 0 ? (
+          <BrandEmptyState
+            title="No refunds yet"
+            description="Open any paid order in My Orders and tap Request Refund (choose CollegeBites Wallet or Original Payment Method)."
+            action={
+              <Button size="sm" onClick={() => setViewMode("orders")}>
+                Go to My Orders →
+              </Button>
+            }
+          />
+        ) : (
+          <div className="space-y-3">
+            {myRefunds.map((rf) => (
+              <Card key={rf.id} className="p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-extrabold text-slate-900">{rf.refund_reference}</span>
+                      <span className="text-xs font-semibold text-slate-600">{rf.order_number || rf.order_id.slice(0, 8)}</span>
+                      <Badge
+                        tone={
+                          rf.status === "REFUNDED"
+                            ? "green"
+                            : rf.status === "REFUND_FAILED" || rf.status === "REJECTED"
+                            ? "red"
+                            : "amber"
+                        }
+                      >
+                        {rf.status}
+                      </Badge>
+                      <Badge tone={rf.refund_method === "wallet" ? "green" : "blue"}>
+                        {rf.refund_method === "wallet" ? "CollegeBites Wallet" : "Original Payment Method"}
+                      </Badge>
+                    </div>
+                    <div className="mt-1 text-xs text-slate-600">
+                      {rf.reason}
+                      {rf.failure_reason ? ` • ${rf.failure_reason}` : ""}
+                    </div>
+                    {(rf.provider_refund_id || rf.wallet_transaction_id) && (
+                      <div className="mt-1 font-mono text-[10px] text-slate-400">
+                        Ref: {rf.provider_refund_id || rf.wallet_transaction_id}
+                      </div>
+                    )}
+                  </div>
+                  <div className="text-right">
+                    <div className="text-lg font-black text-slate-900">₹{rf.amount}</div>
+                    <div className="text-[10px] text-slate-500">
+                      {rf.requires_admin_approval
+                        ? "Awaiting admin review"
+                        : rf.completed_at
+                        ? `Completed ${new Date(rf.completed_at).toLocaleDateString()}`
+                        : rf.initiated_at
+                        ? new Date(rf.initiated_at).toLocaleDateString()
+                        : ""}
+                    </div>
+                  </div>
+                </div>
+                {["REFUND_PENDING", "REFUND_FAILED"].includes(rf.status) && (
+                  <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5 text-xs">
+                    <span className="font-semibold text-slate-600">Refund Method:</span>
+                    <Button
+                      size="sm"
+                      variant={rf.refund_method === "wallet" ? "primary" : "outline"}
+                      onClick={() => void handleSwitchRefundMethod(rf.id, "wallet")}
+                    >
+                      CollegeBites Wallet
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant={rf.refund_method === "razorpay" ? "primary" : "outline"}
+                      onClick={() => void handleSwitchRefundMethod(rf.id, "razorpay")}
+                    >
+                      Original Payment Method
+                    </Button>
+                  </div>
+                )}
+              </Card>
+            ))}
+          </div>
+        )
+      ) : viewMode === "receipts" ? (
         receiptsLoading ? (
           <BrandLoadingState message="Loading your private receipts..." />
         ) : filteredReceipts.length === 0 ? (
@@ -428,7 +564,10 @@ export const MyOrdersPage: React.FC = () => {
                 )}
                 <Link to={`/orders/${o.order_number}`}>
                   <Button size="sm" variant="outline">
-                    Track <ArrowRight className="h-3.5 w-3.5" />
+                    {["CONFIRMED", "PAID", "PARTIALLY_REFUNDED"].includes(o.payment_status) && (!o.refund_status || o.refund_status === "REJECTED")
+                      ? "Track / Refund"
+                      : "Track"}{" "}
+                    <ArrowRight className="h-3.5 w-3.5" />
                   </Button>
                 </Link>
               </div>

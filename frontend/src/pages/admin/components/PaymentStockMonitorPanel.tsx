@@ -187,6 +187,34 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
     }
   };
 
+  const handleApproveRefund = async (refundId: string) => {
+    setBusy(true);
+    try {
+      const r = await api.post(`/admin/refunds/${refundId}/approve`);
+      pushToast(`Refund approved (${r.data?.status}) via ${r.data?.refund_method}.`, "success");
+      refreshAll();
+    } catch (err) {
+      pushToast(getApiError(err, "Could not approve refund"), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRejectRefund = async (refundId: string) => {
+    setBusy(true);
+    try {
+      await api.post(`/admin/refunds/${refundId}/reject`, {
+        reason: "Not eligible under CollegeBites refund policy",
+      });
+      pushToast("Refund request rejected.", "info");
+      refreshAll();
+    } catch (err) {
+      pushToast(getApiError(err, "Could not reject refund"), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const c = dash?.counts;
   const kpis = [
     { label: "Active Reservations", value: c?.active_reservations ?? 0, tone: "text-blue-700" },
@@ -249,7 +277,7 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
         </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap gap-1">
-            {["", "REFUND_PENDING", "REFUND_PROCESSING", "REFUNDED", "REFUND_FAILED"].map((st) => (
+            {["", "REFUND_PENDING", "REFUND_PROCESSING", "REFUNDED", "REFUND_FAILED", "REJECTED"].map((st) => (
               <Button key={st || "all"} size="sm" variant={refFilter === st ? "secondary" : "outline"} onClick={() => setRefFilter(st)}>
                 {st || "All Status"}
               </Button>
@@ -293,7 +321,15 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
                     </td>
                     <td className="py-2 pr-3 font-bold">₹{r.amount}</td>
                     <td className="py-2 pr-3">
-                      <Badge tone={r.status === "REFUNDED" ? "green" : r.status === "REFUND_FAILED" ? "red" : "amber"}>
+                      <Badge
+                        tone={
+                          r.status === "REFUNDED"
+                            ? "green"
+                            : r.status === "REFUND_FAILED" || r.status === "REJECTED"
+                            ? "red"
+                            : "amber"
+                        }
+                      >
                         {r.status}
                       </Badge>
                     </td>
@@ -303,7 +339,17 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
                       <Button size="sm" variant="outline" onClick={() => setTimelineOrderId(r.order_id)}>
                         <Eye className="h-3 w-3" /> Inspect
                       </Button>
-                      {r.status !== "REFUNDED" && (
+                      {r.status === "REFUND_PENDING" && (
+                        <>
+                          <Button size="sm" variant="primary" disabled={busy} onClick={() => void handleApproveRefund(r.id)}>
+                            Approve
+                          </Button>
+                          <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleRejectRefund(r.id)}>
+                            Reject
+                          </Button>
+                        </>
+                      )}
+                      {r.status === "REFUND_FAILED" && (
                         <Button size="sm" variant="primary" disabled={busy} onClick={() => void handleRetryRefund(r.id)}>
                           Retry
                         </Button>

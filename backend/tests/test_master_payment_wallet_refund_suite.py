@@ -616,3 +616,50 @@ def test_13_refund_method_selection_and_admin_refund_endpoints(client, db_sessio
         json={"order_id": str(order.id), "method": "wallet", "reason": "Unauthorized student attempt"},
         headers=student_headers,
     ).status_code == 403
+
+
+def test_14_user_refund_request_cannot_self_approve_then_admin_approves(client, db_session: Session):
+    canteen, item = _make_item(db_session, name="Master UserReq", slug="master-user-req", stock=5, price="110.00")
+    student = db_session.scalar(select(User).where(User.email == "student@collegebites.edu"))
+    assert student is not None
+    order, _pay = _create_paid_user_order(db_session, user=student, canteen=canteen, item=item, qty=1, pay_suffix="ureq110")
+
+    student_headers = login_as(client, "student@collegebites.edu", "Student@12345")["headers"]
+    admin_headers = login_as(client, "admin@collegebites.edu", "Admin@12345")["headers"]
+    wallet_before = wallet_service.get_or_create_wallet(db_session, student.id).balance
+
+    # 1. Student submits refund request -> REFUND_PENDING (wallet untouched!)
+    req_res = client.post(
+        "/api/v1/refunds/request",
+        json={"order_id": str(order.id), "method": "razorpay", "reason": "Wrong item received"},
+        headers=student_headers,
+    )
+    assert req_res.status_code == 201, req_res.text
+    rf_id = req_res.json()["id"]
+    assert req_res.json()["status"] == "REFUND_PENDING"
+    assert req_res.json()["requires_admin_approval"] is True
+
+    # 2. Student switches preference to wallet -> MUST stay REFUND_PENDING (NO self-approval!)
+    sw_res = client.post(
+        f"/api/v1/refunds/{rf_id}/select-method",
+        json={"method": "wallet"},
+        headers=student_headers,
+    )
+    assert sw_res.status_code == 200, sw_res.text
+    assert sw_res.json()["status"] == "REFUND_PENDING"
+    assert sw_res.json()["refund_method"] == "wallet"
+    db_session.expire_all()
+    assert wallet_service.get_or_create_wallet(db_session, student.id).balance == wallet_before
+
+    # 3. Student sees it in My Refunds; cannot self-approve
+    my_res = client.get("/api/v1/refunds/my", headers=student_headers)
+    assert my_res.status_code == 200
+    assert any(r["id"] == rf_id and r["requires_admin_approval"] is True for r in my_res.json())
+    assert client.post(f"/api/v1/admin/refunds/{rf_id}/approve", headers=student_headers).status_code == 403
+
+    # 4. Admin approves -> wallet credited atomically once
+    app_res = client.post(f"/api/v1/admin/refunds/{rf_id}/approve", headers=admin_headers)
+    assert app_res.status_code == 200, app_res.text
+    assert app_res.json()["status"] == "REFUNDED"
+    db_session.expire_all()
+    assert wallet_service.get_or_create_wallet(db_session, student.id).balance == wallet_before + Decimal("110.00")
