@@ -38,6 +38,195 @@ _OWNER_ALLOWED_EXACT_PATHS = (
     "/api/v1/auth/change-password",
 )
 
+# Strict 1-to-1 role isolation: each login ID may only access its own workspace APIs.
+# Priority order matches frontend/src/utils/roleRouting.ts.
+_ROLE_PRIORITY_ORDER = (
+    ROLE_COLLEGE_OWNER,
+    ROLE_SUPER_ADMIN,
+    ROLE_COLLEGE_ADMIN,
+    ROLE_CANTEEN_MANAGER,
+    ROLE_FOOD_SAFETY_INSPECTOR,
+    ROLE_KITCHEN_STAFF,
+    ROLE_CASHIER,
+    ROLE_PICKUP_STAFF,
+    ROLE_INVENTORY_MANAGER,
+    ROLE_CUSTOMER,
+)
+
+_COMMON_STAFF_EXACT_PATHS = (
+    "/api/v1/auth/logout",
+    "/api/v1/auth/me",
+    "/api/v1/auth/refresh",
+    "/api/v1/auth/change-password",
+    "/api/v1/auth/mfa",
+    "/api/v1/notifications",
+)
+
+_COMMON_STAFF_PREFIXES = (
+    "/api/v1/auth/mfa/",
+    "/api/v1/notifications/",
+    "/api/v1/realtime/",
+    "/api/v1/ws/",
+)
+
+_ADMIN_ALLOWED_PREFIXES = (
+    "/api/v1/admin",
+    "/api/v1/ai-assistant",
+    "/api/v1/backups",
+    "/api/v1/canteens",
+    "/api/v1/events",
+    "/api/v1/forecasting",
+    "/api/v1/inventory",
+    "/api/v1/invoices",
+    "/api/v1/kiosk",
+    "/api/v1/kitchen",
+    "/api/v1/meal-plans",
+    "/api/v1/menus",
+    "/api/v1/notifications",
+    "/api/v1/orders",
+    "/api/v1/payments",
+    "/api/v1/pickup",
+    "/api/v1/printing",
+    "/api/v1/promotions",
+    "/api/v1/qr",
+    "/api/v1/queue",
+    "/api/v1/refunds",
+    "/api/v1/reports",
+    "/api/v1/security",
+    "/api/v1/staff",
+    "/api/v1/stock-protection",
+    "/api/v1/support",
+    "/api/v1/tokens",
+)
+
+_STRICT_ROLE_PREFIXES: dict[str, tuple[str, ...]] = {
+    ROLE_CANTEEN_MANAGER: (
+        "/api/v1/command-center",
+        "/api/v1/campus-intelligence",
+        "/api/v1/admin/refunds",
+        "/api/v1/admin/pending-refunds",
+        "/api/v1/stock-protection/refunds",
+    ),
+    ROLE_FOOD_SAFETY_INSPECTOR: ("/api/v1/food-safety",),
+    ROLE_KITCHEN_STAFF: (
+        "/api/v1/kitchen",
+        "/api/v1/production",
+        "/api/v1/printing",
+        "/api/v1/inventory/food-prep",
+        "/api/v1/inventory/wastage",
+    ),
+    ROLE_CASHIER: (
+        "/api/v1/pos",
+        "/api/v1/printing",
+    ),
+    ROLE_PICKUP_STAFF: (
+        "/api/v1/pickup",
+        "/api/v1/meal-plans/verify-eligibility",
+        "/api/v1/meal-plans/redeem",
+    ),
+    ROLE_INVENTORY_MANAGER: (
+        "/api/v1/inventory",
+        "/api/v1/traceability",
+        "/api/v1/reordering",
+    ),
+}
+
+_CUSTOMER_BLOCKED_PREFIXES = (
+    "/api/owner",
+    "/api/v1/admin",
+    "/api/v1/command-center",
+    "/api/v1/food-safety",
+    "/api/v1/kitchen",
+    "/api/v1/pos",
+    "/api/v1/pickup",
+    "/api/v1/inventory",
+    "/api/v1/production",
+    "/api/v1/traceability",
+    "/api/v1/reordering",
+    "/api/v1/staff",
+    "/api/v1/security",
+    "/api/v1/backups",
+    "/api/v1/stock-protection",
+    "/api/v1/reports",
+    "/api/v1/forecasting",
+    "/api/v1/ai-assistant",
+)
+
+
+def _path_matches_prefix(req_path: str, prefix: str) -> bool:
+    p = req_path.rstrip("/") or "/"
+    pf = prefix.rstrip("/") or "/"
+    return p == pf or p.startswith(f"{pf}/")
+
+
+def _primary_role_for(roles: set[str]) -> str:
+    for r in _ROLE_PRIORITY_ORDER:
+        if r in roles:
+            return r
+    return ROLE_CUSTOMER
+
+
+def _enforce_strict_role_api_isolation(request: Request, roles: set[str], token_scope: Optional[str]) -> None:
+    req_path = (request.url.path or "").strip()
+    if not req_path:
+        return
+    method = (request.method or "GET").upper()
+
+    # Keep existing strictest owner lock intact
+    if token_scope == OWNER_TOKEN_SCOPE or ROLE_COLLEGE_OWNER in roles:
+        allowed_owner_path = req_path in _OWNER_ALLOWED_EXACT_PATHS or any(
+            req_path.startswith(prefix) for prefix in _OWNER_ALLOWED_PATH_PREFIXES
+        )
+        if not allowed_owner_path:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="College Owner sessions are restricted to read-only owner analytics.",
+            )
+        return
+
+    primary = _primary_role_for(roles)
+
+    # Customer accounts are strictly blocked from all staff/admin/owner API workspaces
+    if primary == ROLE_CUSTOMER:
+        if any(_path_matches_prefix(req_path, pf) for pf in _CUSTOMER_BLOCKED_PREFIXES) or _path_matches_prefix(
+            req_path, "/api/v1/realtime/staff"
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Student accounts cannot access staff, admin, or owner APIs.",
+            )
+        return
+
+    # Allow health & core auth lifecycle/navbar helpers for all non-owner authenticated roles
+    if req_path in _COMMON_STAFF_EXACT_PATHS or any(req_path.startswith(pf) for pf in _COMMON_STAFF_PREFIXES):
+        return
+
+    # Non-admin staff can read canteens selector and (where needed) menus/stations (read-only)
+    if primary in _STRICT_ROLE_PREFIXES:
+        if method == "GET" and _path_matches_prefix(req_path, "/api/v1/canteens"):
+            return
+        if method == "GET" and primary in (ROLE_KITCHEN_STAFF, ROLE_CASHIER, ROLE_INVENTORY_MANAGER):
+            if _path_matches_prefix(req_path, "/api/v1/menus"):
+                return
+        if method == "GET" and primary == ROLE_INVENTORY_MANAGER and req_path.startswith("/api/v1/kitchen/canteens/") and req_path.endswith("/stations"):
+            return
+        allowed = _STRICT_ROLE_PREFIXES[primary]
+        if any(_path_matches_prefix(req_path, pf) for pf in allowed):
+            return
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Role '{primary}' is restricted to its own workspace only.",
+        )
+
+    # Admin roles (super_admin / college_admin) are restricted to the Admin Console APIs
+    if primary in (ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN):
+        if any(_path_matches_prefix(req_path, pf) for pf in _ADMIN_ALLOWED_PREFIXES):
+            return
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Role '{primary}' is restricted to the Admin Console workspace only.",
+        )
+
 ALL_ROLES = [
     ROLE_SUPER_ADMIN,
     ROLE_COLLEGE_ADMIN,
@@ -453,17 +642,8 @@ def get_optional_principal(
     roles, permissions, assigned_canteen_id = load_user_roles_and_permissions(db, user.id)
     token_scope = payload.get("scope") if isinstance(payload.get("scope"), str) else None
 
-    # Strict session isolation: COLLEGE_OWNER sessions can ONLY access /api/owner/* and core auth lifecycle endpoints.
-    if token_scope == OWNER_TOKEN_SCOPE or ROLE_COLLEGE_OWNER in roles:
-        req_path = request.url.path or ""
-        allowed_owner_path = req_path in _OWNER_ALLOWED_EXACT_PATHS or any(
-            req_path.startswith(prefix) for prefix in _OWNER_ALLOWED_PATH_PREFIXES
-        )
-        if not allowed_owner_path:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="College Owner sessions are restricted to read-only owner analytics.",
-            )
+    # Strict 1-to-1 session isolation: every login ID can only access its own workspace APIs.
+    _enforce_strict_role_api_isolation(request, roles, token_scope)
 
     assigned_counter_id: Optional[UUID] = None
     if not roles.intersection({ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN, ROLE_CANTEEN_MANAGER, ROLE_COLLEGE_OWNER}) and roles.intersection(

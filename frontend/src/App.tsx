@@ -10,6 +10,12 @@ import { ErrorBoundary } from "./components/common/ErrorBoundary";
 import { Button, Card, ToastProvider } from "./components/ui/Primitives";
 import { useAppStore } from "./store/useAppStore";
 import { HomePage } from "./pages/customer/HomePage";
+import {
+  getPrimaryRole,
+  getRoleHomePath,
+  isNonCustomerRole,
+  isPathAllowedForRole,
+} from "./utils/roleRouting";
 
 // Route-level code splitting so customers on `/` do not download Admin, Recharts, or QR scanner chunks eagerly
 const AuthPage = lazy(() => import("./pages/auth/AuthPage").then((m) => ({ default: m.AuthPage })));
@@ -124,12 +130,13 @@ const RequireOwner: React.FC<{ children: React.ReactNode }> = ({ children }) => 
   return <>{children}</>;
 };
 
-const OwnerSessionGuard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+const RoleSessionGuard: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const user = useAppStore((s) => s.user);
   const { pathname } = useLocation();
-  const isOwner = Boolean(user?.roles?.includes("COLLEGE_OWNER"));
-  if (isOwner && !pathname.startsWith("/owner")) {
-    return <Navigate to="/owner" replace />;
+  if (user && isNonCustomerRole(user.roles)) {
+    if (!isPathAllowedForRole(pathname, user.roles)) {
+      return <Navigate to={getRoleHomePath(user.roles)} replace />;
+    }
   }
   const isOwnerPath = pathname.startsWith("/owner");
   return (
@@ -150,9 +157,8 @@ const RequireStudent: React.FC<{ children: React.ReactNode }> = ({ children }) =
     const returnTarget = `${location.pathname}${location.search}`;
     return <Navigate to={`/login?redirect=${encodeURIComponent(returnTarget)}`} replace />;
   }
-  const roles = user.roles || [];
-  if (roles.includes("COLLEGE_OWNER")) {
-    return <Navigate to="/owner" replace />;
+  if (isNonCustomerRole(user.roles)) {
+    return <Navigate to={getRoleHomePath(user.roles)} replace />;
   }
   return <>{children}</>;
 };
@@ -183,23 +189,10 @@ const RequireRole: React.FC<{ allowed: string[]; children: React.ReactNode; port
       </div>
     );
   }
-  const roles = user.roles || [];
-  const authorized = roles.includes("super_admin") || allowed.some((r) => roles.includes(r));
+  const primary = getPrimaryRole(user.roles);
+  const authorized = allowed.includes(primary);
   if (!authorized) {
-    return (
-      <div className="mx-auto max-w-md px-4 py-14">
-        <Card className="p-6 text-center space-y-3">
-          <BrandLogo size="md" className="mx-auto" />
-          <div className="text-lg font-extrabold text-slate-900">Access Restricted</div>
-          <p className="text-xs text-slate-500">
-            Your account does not hold the required role ({allowed.join(", ")}) for this workspace.
-          </p>
-          <Link to="/">
-            <Button variant="outline" size="sm">Return to Menu</Button>
-          </Link>
-        </Card>
-      </div>
-    );
+    return <Navigate to={getRoleHomePath(user.roles)} replace />;
   }
   return <>{children}</>;
 };
@@ -228,7 +221,7 @@ export function App() {
       <QueryClientProvider client={queryClient}>
         <ToastProvider>
           <BrowserRouter>
-          <OwnerSessionGuard>
+          <RoleSessionGuard>
             <Navbar />
             <OfflineBanner />
             <ForcePasswordChangeModal />
@@ -297,7 +290,7 @@ export function App() {
                   <Route
                     path="/kitchen"
                     element={
-                      <RequireRole allowed={["kitchen_staff", "canteen_manager", "college_admin"]}>
+                      <RequireRole allowed={["kitchen_staff"]}>
                         <KitchenDisplayPage />
                       </RequireRole>
                     }
@@ -305,7 +298,7 @@ export function App() {
                   <Route
                     path="/cashier"
                     element={
-                      <RequireRole allowed={["cashier", "canteen_manager", "college_admin"]}>
+                      <RequireRole allowed={["cashier"]}>
                         <CashierPOSPage />
                       </RequireRole>
                     }
@@ -313,7 +306,7 @@ export function App() {
                   <Route
                     path="/pickup"
                     element={
-                      <RequireRole allowed={["pickup_staff", "cashier", "canteen_manager", "college_admin"]}>
+                      <RequireRole allowed={["pickup_staff"]}>
                         <PickupScannerPage />
                       </RequireRole>
                     }
@@ -321,7 +314,7 @@ export function App() {
                   <Route
                     path="/pickup/verify"
                     element={
-                      <RequireRole allowed={["pickup_staff", "cashier", "canteen_manager", "college_admin"]}>
+                      <RequireRole allowed={["pickup_staff"]}>
                         <PickupScannerPage />
                       </RequireRole>
                     }
@@ -336,7 +329,7 @@ export function App() {
                   <Route
                     path="/token-board"
                     element={
-                      <RequireRole allowed={["canteen_manager", "kitchen_staff", "pickup_staff", "cashier", "college_admin"]}>
+                      <RequireRole allowed={["__disabled_shared_route__"]}>
                         <OperationalTokenBoardPage />
                       </RequireRole>
                     }
@@ -344,7 +337,7 @@ export function App() {
                   <Route
                     path="/token-board/:canteenId"
                     element={
-                      <RequireRole allowed={["canteen_manager", "kitchen_staff", "pickup_staff", "cashier", "college_admin"]}>
+                      <RequireRole allowed={["__disabled_shared_route__"]}>
                         <OperationalTokenBoardPage />
                       </RequireRole>
                     }
@@ -352,7 +345,7 @@ export function App() {
                   <Route
                     path="/inventory"
                     element={
-                      <RequireRole allowed={["inventory_manager", "canteen_manager", "college_admin"]}>
+                      <RequireRole allowed={["inventory_manager"]}>
                         <InventoryPage />
                       </RequireRole>
                     }
@@ -360,7 +353,7 @@ export function App() {
                   <Route
                     path="/admin"
                     element={
-                      <RequireRole allowed={["canteen_manager", "college_admin"]}>
+                      <RequireRole allowed={["super_admin", "college_admin"]}>
                         <AdminConsolePage />
                       </RequireRole>
                     }
@@ -368,17 +361,7 @@ export function App() {
                   <Route
                     path="/staff"
                     element={
-                      <RequireRole
-                        allowed={[
-                          "kitchen_staff",
-                          "cashier",
-                          "pickup_staff",
-                          "inventory_manager",
-                          "food_safety_inspector",
-                          "canteen_manager",
-                          "college_admin",
-                        ]}
-                      >
+                      <RequireRole allowed={["__disabled_shared_route__"]}>
                         <StaffPortalPage />
                       </RequireRole>
                     }
@@ -386,18 +369,7 @@ export function App() {
                   <Route
                     path="/notifications"
                     element={
-                      <RequireRole
-                        allowed={[
-                          "customer",
-                          "kitchen_staff",
-                          "cashier",
-                          "pickup_staff",
-                          "inventory_manager",
-                          "food_safety_inspector",
-                          "canteen_manager",
-                          "college_admin",
-                        ]}
-                      >
+                      <RequireRole allowed={["customer"]}>
                         <NotificationCenterPage />
                       </RequireRole>
                     }
@@ -405,15 +377,7 @@ export function App() {
                   <Route
                     path="/food-safety"
                     element={
-                      <RequireRole
-                        allowed={[
-                          "food_safety_inspector",
-                          "kitchen_staff",
-                          "inventory_manager",
-                          "canteen_manager",
-                          "college_admin",
-                        ]}
-                      >
+                      <RequireRole allowed={["food_safety_inspector"]}>
                         <FoodSafetyPage />
                       </RequireRole>
                     }
@@ -421,15 +385,7 @@ export function App() {
                   <Route
                     path="/assistant"
                     element={
-                      <RequireRole
-                        allowed={[
-                          "food_safety_inspector",
-                          "kitchen_staff",
-                          "inventory_manager",
-                          "canteen_manager",
-                          "college_admin",
-                        ]}
-                      >
+                      <RequireRole allowed={["__disabled_shared_route__"]}>
                         <AIAssistantPage />
                       </RequireRole>
                     }
@@ -437,17 +393,7 @@ export function App() {
                   <Route
                     path="/command-center"
                     element={
-                      <RequireRole
-                        allowed={[
-                          "canteen_manager",
-                          "college_admin",
-                          "kitchen_staff",
-                          "inventory_manager",
-                          "pickup_staff",
-                          "cashier",
-                          "food_safety_inspector",
-                        ]}
-                      >
+                      <RequireRole allowed={["canteen_manager"]}>
                         <CommandCenterPage />
                       </RequireRole>
                     }
@@ -459,7 +405,7 @@ export function App() {
             </main>
             <BrandFooter />
             <MobileAppNav />
-          </OwnerSessionGuard>
+          </RoleSessionGuard>
           </BrowserRouter>
         </ToastProvider>
       </QueryClientProvider>

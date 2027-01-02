@@ -2,28 +2,17 @@ import React, { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  Activity,
   Bell,
   BellRing,
-  Bot,
-  ChefHat,
-  ChevronDown,
-  Clock,
-  CreditCard,
-  LayoutDashboard,
   LogIn,
   LogOut,
   Menu as MenuIcon,
-  Package,
-  QrCode,
   ShieldCheck,
   ShoppingBag,
   Smartphone,
-  Tv,
   User as UserIcon,
   X as CloseIcon,
 } from "lucide-react";
-import type { LucideIcon } from "lucide-react";
 import { api, getApiError } from "../../api/client";
 import { useRealtimeSync } from "../../hooks/useRealtimeSync";
 import { useAppStore } from "../../store/useAppStore";
@@ -31,49 +20,9 @@ import { fetchWithOfflineCache, readOfflineSeed } from "../../utils/offlineSync"
 import type { Canteen, CartSummary, CollegeSettings } from "../../types";
 import { enableBrowserPushNotifications, playOrderAlertChime, showBrowserNotification } from "../../utils/notifications";
 import { usePwaInstall } from "../../utils/pwa";
+import { getRoleHomePath, getRoleLabel, isNonCustomerRole } from "../../utils/roleRouting";
 import { BrandLogo, COLLEGEBITES_APP_ICON_SRC } from "../branding/BrandLogo";
 import { Badge, Button, Modal, crowdBadgeTone, useToast } from "../ui/Primitives";
-
-const ADMIN_ROLES = ["canteen_manager", "college_admin"];
-
-type OpsGroup = "Service" | "Management" | "Insights & Safety";
-
-interface OpsLink {
-  to: string;
-  label: string;
-  icon: LucideIcon;
-  group: OpsGroup;
-  /** Any-of role list. super_admin always passes (see isStaff in NavbarContent). */
-  roles: string[];
-}
-
-const OPS_GROUP_ORDER: OpsGroup[] = ["Service", "Management", "Insights & Safety"];
-
-// Single source of truth for every staff-only destination. Role rules mirror the previous hard-coded navbar.
-const STAFF_LINKS: OpsLink[] = [
-  { to: "/kitchen", label: "Kitchen", icon: ChefHat, group: "Service", roles: ["kitchen_staff", ...ADMIN_ROLES] },
-  { to: "/cashier", label: "Cashier POS", icon: CreditCard, group: "Service", roles: ["cashier", ...ADMIN_ROLES] },
-  { to: "/pickup", label: "Pickup Scan", icon: QrCode, group: "Service", roles: ["pickup_staff", "cashier", ...ADMIN_ROLES] },
-  { to: "/token-board", label: "Token Board", icon: Tv, group: "Service", roles: ["kitchen_staff", "pickup_staff", "cashier", ...ADMIN_ROLES] },
-  { to: "/admin", label: "Admin", icon: LayoutDashboard, group: "Management", roles: ADMIN_ROLES },
-  {
-    to: "/command-center",
-    label: "Command Center",
-    icon: Activity,
-    group: "Management",
-    roles: ["kitchen_staff", "inventory_manager", "pickup_staff", "cashier", "food_safety_inspector", ...ADMIN_ROLES],
-  },
-  { to: "/inventory", label: "Inventory", icon: Package, group: "Management", roles: ["inventory_manager", ...ADMIN_ROLES] },
-  {
-    to: "/staff",
-    label: "My Shifts",
-    icon: Clock,
-    group: "Management",
-    roles: ["kitchen_staff", "cashier", "pickup_staff", "inventory_manager", "food_safety_inspector", ...ADMIN_ROLES],
-  },
-  { to: "/assistant", label: "AI Ops & Forecasting", icon: Bot, group: "Insights & Safety", roles: ["food_safety_inspector", "kitchen_staff", "inventory_manager", ...ADMIN_ROLES] },
-  { to: "/food-safety", label: "Food Safety", icon: ShieldCheck, group: "Insights & Safety", roles: ["food_safety_inspector", "kitchen_staff", "inventory_manager", ...ADMIN_ROLES] },
-];
 
 const navLinkCls = (active: boolean) =>
   `rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors ${
@@ -104,9 +53,7 @@ const NavbarContent: React.FC = () => {
   const { user, accessToken, logout, selectedCanteenId, setSelectedCanteen } = useAppStore();
   const [notifOpen, setNotifOpen] = useState(false);
   const [installOpen, setInstallOpen] = useState(false);
-  const [opsMenuOpen, setOpsMenuOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const opsRef = useRef<HTMLDivElement>(null);
   const [notifPerm, setNotifPerm] = useState<string>(() =>
     typeof window !== "undefined" && "Notification" in window ? Notification.permission : "unsupported"
   );
@@ -210,72 +157,17 @@ const NavbarContent: React.FC = () => {
 
   const unreadCount = notifications.filter((n) => !n.is_read).length;
   const cartQty = cart?.items?.reduce((s, i) => s + i.quantity, 0) || 0;
-  const roles = new Set(user?.roles || []);
-  const isStaff = (r: string[]) => roles.has("super_admin") || r.some((x) => roles.has(x));
+  const isRestrictedRole = Boolean(user && isNonCustomerRole(user.roles));
+  const ownHomePath = user ? getRoleHomePath(user.roles) : "/";
+  const ownRoleLabel = user ? getRoleLabel(user.roles) : "Student";
 
   const pathname = location.pathname;
   const isActive = (to: string) => pathname === to || pathname.startsWith(`${to}/`);
 
-  const staffItems = STAFF_LINKS.filter((l) => isStaff(l.roles));
-  const opsItems = staffItems;
-  const opsGroups = OPS_GROUP_ORDER.map((group) => ({ group, items: opsItems.filter((i) => i.group === group) })).filter(
-    (g) => g.items.length > 0
-  );
-  // Staff roles with only 1-2 destinations get plain inline links instead of a dropdown.
-  const inlineOps = opsItems.length <= 2;
-  const opsActive = opsItems.some((i) => isActive(i.to));
-
-  // Close menus on navigation, outside click and Escape.
+  // Close mobile menu on navigation.
   useEffect(() => {
-    setOpsMenuOpen(false);
     setMobileOpen(false);
   }, [pathname]);
-
-  useEffect(() => {
-    if (!opsMenuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (opsRef.current && !opsRef.current.contains(e.target as Node)) setOpsMenuOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpsMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [opsMenuOpen]);
-
-  const opsGroupList = (
-    <div className="space-y-2" role="none">
-      {opsGroups.map(({ group, items }) => (
-        <div key={group} role="none">
-          <div className="px-2.5 pb-1 text-[10px] font-extrabold uppercase tracking-wider text-slate-400">{group}</div>
-          <div className="space-y-0.5" role="none">
-            {items.map((item) => {
-              const Icon = item.icon;
-              const active = isActive(item.to);
-              return (
-                <Link
-                  key={item.to}
-                  to={item.to}
-                  role="menuitem"
-                  aria-current={active ? "page" : undefined}
-                  className={`flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition-colors ${
-                    active ? "bg-[#fdf8f0] text-[#76010d]" : "text-slate-700 hover:bg-slate-100"
-                  }`}
-                >
-                  <Icon className={`h-3.5 w-3.5 ${active ? "text-[#76010d]" : "text-slate-500"}`} />
-                  {item.label}
-                </Link>
-              );
-            })}
-          </div>
-        </div>
-      ))}
-    </div>
-  );
 
   const canteenSelect = canteens.length > 0 && (
     <>
@@ -304,17 +196,17 @@ const NavbarContent: React.FC = () => {
     <header className="sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-md no-print">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
         <div className="flex items-center gap-4">
-          <Link to="/" className="flex items-center gap-2.5">
+          <Link to={isRestrictedRole ? ownHomePath : "/"} className="flex items-center gap-2.5">
             <BrandLogo size="md" />
             <div>
               <div className="text-lg font-extrabold tracking-tight text-slate-900">CollegeBites</div>
               <div className="text-[11px] font-medium text-slate-500">
-                {college?.college_name || "Campus Smart Canteen"}
+                {isRestrictedRole ? `${ownRoleLabel} Workspace` : college?.college_name || "Campus Smart Canteen"}
               </div>
             </div>
           </Link>
 
-          {canteens.length > 0 && (
+          {!isRestrictedRole && canteens.length > 0 && (
             <div className="hidden md:flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5">
               {canteenSelect}
             </div>
@@ -322,100 +214,66 @@ const NavbarContent: React.FC = () => {
         </div>
 
         <nav aria-label="Main navigation" className="hidden md:flex flex-wrap items-center gap-1.5">
-          <Link to="/" aria-current={pathname === "/" ? "page" : undefined} className={navLinkCls(pathname === "/")}>
-            Menu
-          </Link>
-          {user && !opsItems.length && (
-            <Link
-              to="/student/dashboard"
-              aria-current={isActive("/student") ? "page" : undefined}
-              className={navLinkCls(isActive("/student"))}
-            >
-              Dashboard
-            </Link>
-          )}
-          <Link
-            to="/campus-hub"
-            aria-current={isActive("/campus-hub") ? "page" : undefined}
-            className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold text-[#76010d] transition-colors ${
-              isActive("/campus-hub") ? "bg-[#fdedce] border-[#76010d]/40" : "bg-[#fdf8f0] border-[#76010d]/20 hover:bg-[#fdedce]"
-            }`}
-          >
-            Campus Live &amp; Voice
-          </Link>
-          <Link to="/orders" aria-current={isActive("/orders") ? "page" : undefined} className={navLinkCls(isActive("/orders"))}>
-            {user ? "My Orders & Receipts" : "My Receipts"}
-          </Link>
-          {user && (
-            <Link to="/wallet" aria-current={isActive("/wallet") ? "page" : undefined} className={navLinkCls(isActive("/wallet"))}>
-              Wallet
-            </Link>
-          )}
-          <Link to="/board" aria-current={isActive("/board") ? "page" : undefined} className={navLinkCls(isActive("/board"))}>
-            Live Board
-          </Link>
-          <Link to="/support" aria-current={isActive("/support") ? "page" : undefined} className={navLinkCls(isActive("/support"))}>
-            Support
-          </Link>
-
-          {opsItems.length > 0 &&
-            (inlineOps ? (
-              opsItems.map((item) => {
-                const Icon = item.icon;
-                return (
-                  <Link
-                    key={item.to}
-                    to={item.to}
-                    aria-current={isActive(item.to) ? "page" : undefined}
-                    className={`inline-flex items-center gap-1 ${navLinkCls(isActive(item.to))}`}
-                  >
-                    <Icon className="h-3.5 w-3.5" /> {item.label}
-                  </Link>
-                );
-              })
-            ) : (
-              <div ref={opsRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => setOpsMenuOpen((o) => !o)}
-                  aria-haspopup="menu"
-                  aria-expanded={opsMenuOpen}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-bold transition-colors ${
-                    opsActive || opsMenuOpen
-                      ? "bg-[#76010d] text-white"
-                      : "bg-slate-900 text-white hover:bg-slate-800"
-                  }`}
+          {isRestrictedRole ? (
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800">
+              <ShieldCheck className="h-3.5 w-3.5 text-[#76010d]" />
+              {ownRoleLabel} Only
+            </span>
+          ) : (
+            <>
+              <Link to="/" aria-current={pathname === "/" ? "page" : undefined} className={navLinkCls(pathname === "/")}>
+                Menu
+              </Link>
+              {user && (
+                <Link
+                  to="/student/dashboard"
+                  aria-current={isActive("/student") ? "page" : undefined}
+                  className={navLinkCls(isActive("/student"))}
                 >
-                  <LayoutDashboard className="h-3.5 w-3.5" />
-                  Operations
-                  <span className="rounded-full bg-white/20 px-1.5 text-[10px]">{opsItems.length}</span>
-                  <ChevronDown className={`h-3 w-3 transition-transform ${opsMenuOpen ? "rotate-180" : ""}`} />
-                </button>
-                {opsMenuOpen && (
-                  <div
-                    role="menu"
-                    aria-label="Operations"
-                    className="absolute right-0 mt-1.5 w-64 rounded-2xl border border-slate-200 bg-white p-2 shadow-xl z-50"
-                  >
-                    {opsGroupList}
-                  </div>
-                )}
-              </div>
-            ))}
+                  Dashboard
+                </Link>
+              )}
+              <Link
+                to="/campus-hub"
+                aria-current={isActive("/campus-hub") ? "page" : undefined}
+                className={`rounded-lg border px-2.5 py-1.5 text-xs font-bold text-[#76010d] transition-colors ${
+                  isActive("/campus-hub") ? "bg-[#fdedce] border-[#76010d]/40" : "bg-[#fdf8f0] border-[#76010d]/20 hover:bg-[#fdedce]"
+                }`}
+              >
+                Campus Live &amp; Voice
+              </Link>
+              <Link to="/orders" aria-current={isActive("/orders") ? "page" : undefined} className={navLinkCls(isActive("/orders"))}>
+                {user ? "My Orders & Receipts" : "My Receipts"}
+              </Link>
+              {user && (
+                <Link to="/wallet" aria-current={isActive("/wallet") ? "page" : undefined} className={navLinkCls(isActive("/wallet"))}>
+                  Wallet
+                </Link>
+              )}
+              <Link to="/board" aria-current={isActive("/board") ? "page" : undefined} className={navLinkCls(isActive("/board"))}>
+                Live Board
+              </Link>
+              <Link to="/support" aria-current={isActive("/support") ? "page" : undefined} className={navLinkCls(isActive("/support"))}>
+                Support
+              </Link>
+            </>
+          )}
         </nav>
 
         <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setMobileOpen((o) => !o)}
-            aria-label={mobileOpen ? "Close menu" : "Open menu"}
-            aria-expanded={mobileOpen}
-            aria-controls="mobile-menu"
-            className="md:hidden inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100"
-          >
-            {mobileOpen ? <CloseIcon className="h-4 w-4" /> : <MenuIcon className="h-4 w-4" />}
-          </button>
-          {!pwa.installed && (
+          {!isRestrictedRole && (
+            <button
+              type="button"
+              onClick={() => setMobileOpen((o) => !o)}
+              aria-label={mobileOpen ? "Close menu" : "Open menu"}
+              aria-expanded={mobileOpen}
+              aria-controls="mobile-menu"
+              className="md:hidden inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100"
+            >
+              {mobileOpen ? <CloseIcon className="h-4 w-4" /> : <MenuIcon className="h-4 w-4" />}
+            </button>
+          )}
+          {!isRestrictedRole && !pwa.installed && (
             <Button
               variant="ghost"
               size="sm"
@@ -429,15 +287,17 @@ const NavbarContent: React.FC = () => {
               <span className="hidden sm:inline">Get App</span>
             </Button>
           )}
-          <Button variant="outline" size="sm" onClick={() => navigate("/checkout")} className="relative">
-            <ShoppingBag className="h-4 w-4 text-[#76010d]" />
-            <span>Cart</span>
-            {cartQty > 0 && (
-              <span className="ml-0.5 rounded-full bg-[#76010d] px-1.5 py-0.5 text-[10px] font-bold text-white">
-                {cartQty}
-              </span>
-            )}
-          </Button>
+          {!isRestrictedRole && (
+            <Button variant="outline" size="sm" onClick={() => navigate("/checkout")} className="relative">
+              <ShoppingBag className="h-4 w-4 text-[#76010d]" />
+              <span>Cart</span>
+              {cartQty > 0 && (
+                <span className="ml-0.5 rounded-full bg-[#76010d] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                  {cartQty}
+                </span>
+              )}
+            </Button>
+          )}
 
           {user ? (
             <>
@@ -488,16 +348,18 @@ const NavbarContent: React.FC = () => {
                             Mark all
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setNotifOpen(false);
-                            navigate("/notifications");
-                          }}
-                          className="text-[11px] font-bold text-[#76010d]"
-                        >
-                          Open Center
-                        </button>
+                        {!isRestrictedRole && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setNotifOpen(false);
+                              navigate("/notifications");
+                            }}
+                            className="text-[11px] font-bold text-[#76010d]"
+                          >
+                            Open Center
+                          </button>
+                        )}
                       </div>
                     </div>
                     <div className="space-y-2 max-h-80 overflow-y-auto pr-1 text-sm">
@@ -509,12 +371,10 @@ const NavbarContent: React.FC = () => {
                       ) : (
                         notifications.slice(0, 12).map((n) => {
                           const orderNum = n.metadata_json?.order_number;
-                          const navTarget = orderNum
+                          const navTarget = isRestrictedRole
+                            ? null
+                            : orderNum
                             ? `/orders/${orderNum}`
-                            : n.event_type === "kitchen_new_order"
-                            ? "/kitchen"
-                            : n.event_type === "inventory_alert" || n.event_type === "ingredient_unavailable"
-                            ? "/inventory"
                             : null;
                           return (
                             <div
@@ -564,10 +424,17 @@ const NavbarContent: React.FC = () => {
                   </div>
                 )}
               </div>
-              <Button variant="ghost" size="sm" onClick={() => navigate("/profile")}>
-                <UserIcon className="h-4 w-4" />
-                <span className="hidden sm:inline">{user.full_name.split(" ")[0]}</span>
-              </Button>
+              {isRestrictedRole ? (
+                <span className="hidden sm:inline-flex items-center gap-1.5 px-2 text-xs font-semibold text-slate-700">
+                  <UserIcon className="h-3.5 w-3.5 text-slate-500" />
+                  {user.full_name.split(" ")[0]}
+                </span>
+              ) : (
+                <Button variant="ghost" size="sm" onClick={() => navigate("/profile")}>
+                  <UserIcon className="h-4 w-4" />
+                  <span className="hidden sm:inline">{user.full_name.split(" ")[0]}</span>
+                </Button>
+              )}
               <Button
                 variant="outline"
                 size="sm"
@@ -579,7 +446,7 @@ const NavbarContent: React.FC = () => {
                   }
                   logout();
                   qc.clear();
-                  navigate("/");
+                  navigate(isRestrictedRole ? "/login" : "/");
                 }}
               >
                 <LogOut className="h-3.5 w-3.5" />
@@ -593,7 +460,7 @@ const NavbarContent: React.FC = () => {
         </div>
       </div>
 
-      {mobileOpen && (
+      {!isRestrictedRole && mobileOpen && (
         <div id="mobile-menu" className="md:hidden max-h-[75vh] space-y-3 overflow-y-auto border-t border-slate-200 bg-white px-4 py-3">
           {canteens.length > 0 && (
             <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2">{canteenSelect}</div>
@@ -618,7 +485,6 @@ const NavbarContent: React.FC = () => {
               </Link>
             ))}
           </div>
-          {opsGroups.length > 0 && <div className="border-t border-slate-100 pt-3">{opsGroupList}</div>}
         </div>
       )}
     </header>

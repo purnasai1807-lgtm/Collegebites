@@ -6,22 +6,14 @@ import { useAppStore } from "../../store/useAppStore";
 import { BrandLogo } from "../../components/branding/BrandLogo";
 import { MfaChallengePanel, type MfaAuthSuccessPayload } from "../../components/auth/MfaChallengePanel";
 import { Button, Card, Input, useToast } from "../../components/ui/Primitives";
+import { resolveSafePostLoginPath } from "../../utils/roleRouting";
 
 interface PrivatePortalLoginPageProps {
   portal: "staff" | "admin";
 }
 
 function routeRoleDashboard(roles: string[], redirectPath?: string): string {
-  if (redirectPath && redirectPath.startsWith("/") && !redirectPath.startsWith("//")) return redirectPath;
-  if (roles.includes("COLLEGE_OWNER")) return "/owner";
-  if (roles.includes("super_admin") || roles.includes("college_admin")) return "/admin";
-  if (roles.includes("canteen_manager")) return "/command-center";
-  if (roles.includes("food_safety_inspector")) return "/food-safety";
-  if (roles.includes("kitchen_staff")) return "/kitchen";
-  if (roles.includes("cashier")) return "/cashier";
-  if (roles.includes("pickup_staff")) return "/pickup";
-  if (roles.includes("inventory_manager")) return "/inventory";
-  return "/";
+  return resolveSafePostLoginPath(roles, redirectPath);
 }
 
 export const PrivatePortalLoginPage: React.FC<PrivatePortalLoginPageProps> = ({ portal }) => {

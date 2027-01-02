@@ -7,7 +7,7 @@ import { BrandLogo } from "../../components/branding/BrandLogo";
 import { MfaChallengePanel, type MfaAuthSuccessPayload } from "../../components/auth/MfaChallengePanel";
 import { PasswordResetOtpPanel, useEmailOtpStatus } from "../../components/auth/EmailOtpPanel";
 import { Badge, Button, Card, Input, useToast } from "../../components/ui/Primitives";
-import { isCollegeOwnerUser } from "../owner/OwnerFormatters";
+import { getRoleHomePath, isNonCustomerRole, resolveSafePostLoginPath } from "../../utils/roleRouting";
 
 const DEMO_USERS = import.meta.env.DEV
   ? [
@@ -62,22 +62,13 @@ export const AuthPage: React.FC<{ initialMode?: "login" | "register" | "reset" }
   const { pushToast } = useToast();
 
   useEffect(() => {
-    if (isCollegeOwnerUser(user)) {
-      navigate("/owner", { replace: true });
+    if (user && isNonCustomerRole(user.roles)) {
+      navigate(getRoleHomePath(user.roles), { replace: true });
     }
   }, [user, navigate]);
 
   const routeAfterAuth = (roles: string[], redirectPath?: string) => {
-    if (redirectPath) return navigate(redirectPath);
-    if (roles.includes("COLLEGE_OWNER")) navigate("/owner");
-    else if (roles.includes("super_admin") || roles.includes("college_admin")) navigate("/admin");
-    else if (roles.includes("canteen_manager")) navigate("/command-center");
-    else if (roles.includes("food_safety_inspector")) navigate("/food-safety");
-    else if (roles.includes("kitchen_staff")) navigate("/kitchen");
-    else if (roles.includes("cashier")) navigate("/cashier");
-    else if (roles.includes("pickup_staff")) navigate("/pickup");
-    else if (roles.includes("inventory_manager")) navigate("/inventory");
-    else navigate("/student/dashboard");
+    navigate(resolveSafePostLoginPath(roles, redirectPath), { replace: true });
   };
 
   const completeMfaSignIn = (data: MfaAuthSuccessPayload) => {
