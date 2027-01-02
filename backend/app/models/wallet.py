@@ -96,7 +96,8 @@ class WalletTopup(Base, UUIDPrimaryKeyMixin, TimestampMixin):
     provider: Mapped[str] = mapped_column(String(32), nullable=False, default="razorpay")
     razorpay_order_id: Mapped[str] = mapped_column(String(120), nullable=False, index=True)
     razorpay_payment_id: Mapped[Optional[str]] = mapped_column(String(120), index=True)
-    status: Mapped[str] = mapped_column(String(24), nullable=False, default="PENDING")  # PENDING | CONFIRMED | FAILED
+    provider_refund_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True, index=True)
+    status: Mapped[str] = mapped_column(String(24), nullable=False, default="PENDING")  # PENDING | CONFIRMED | FAILED | REFUND_PROCESSING | REFUNDED
     failure_reason: Mapped[Optional[str]] = mapped_column(String(255))
     confirmed_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
 

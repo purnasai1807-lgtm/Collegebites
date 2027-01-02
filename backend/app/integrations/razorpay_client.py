@@ -365,5 +365,22 @@ class RazorpayGateway:
             "raw": {"id": clean_rid, "status": "processed"},
         }
 
+    def fetch_payment_refunds(self, provider_payment_id: str) -> list[dict[str, Any]]:
+        """Fetch all refunds associated with a Razorpay payment ID."""
+        clean_pid = (provider_payment_id or "").strip()
+        if not clean_pid or not self.use_live_api:
+            return []
+        try:
+            resp = self._client().payment.fetch_multiple_refund(clean_pid)
+            items = (resp or {}).get("items") or []
+            return items if isinstance(items, list) else []
+        except (
+            razorpay.errors.BadRequestError,
+            razorpay.errors.GatewayError,
+            razorpay.errors.ServerError,
+            requests.exceptions.RequestException,
+        ):
+            return []
+
 
 razorpay_gateway = RazorpayGateway()

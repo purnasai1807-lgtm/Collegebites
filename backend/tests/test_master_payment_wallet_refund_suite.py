@@ -868,3 +868,80 @@ def test_17_spent_amount_cannot_refund_and_repeat_remaining_wallet_refund(client
     assert w2src_res.json()["status"] == "REFUNDED"
     db_session.expire_all()
     assert wallet_service.get_or_create_wallet(db_session, student.id).balance == bal_before_src - Decimal("120.00")
+
+
+def test_18_topup_refund_sync_and_non_razorpay_credit_blocked(client, db_session: Session):
+    from app.models.wallet import WalletTopup
+
+    student = db_session.scalar(select(User).where(User.email == "student@collegebites.edu"))
+    assert student is not None
+    student_headers = login_as(client, "student@collegebites.edu", "Student@12345")["headers"]
+
+    # Create a top-up whose refund returns status='pending' -> REFUND_PROCESSING with provider_refund_id stored
+    wallet = wallet_service.get_or_create_wallet(db_session, student.id, for_update=True)
+    wallet.balance = Decimal("50.00")
+    t = WalletTopup(
+        wallet_id=wallet.id, user_id=student.id, amount=Decimal("50.00"), currency="INR",
+        provider="razorpay", razorpay_order_id="ord_sync_50", razorpay_payment_id="pay_sync_50",
+        status="CONFIRMED", confirmed_at=datetime.now(timezone.utc) - timedelta(minutes=2),
+    )
+    db_session.add(t)
+    db_session.commit()
+    db_session.refresh(t)
+
+    with patch.object(
+        razorpay_gateway,
+        "create_refund",
+        return_value={"provider_refund_id": "rfnd_pending_50", "status": "pending", "raw": {}},
+    ):
+        r = client.post(
+            f"/api/v1/wallet/topups/{t.id}/refund",
+            json={"confirm_checked": True, "confirmation_text": "REFUND", "password": "Student@12345"},
+            headers=student_headers,
+        )
+    assert r.status_code == 200, r.text
+    assert r.json()["status"] == "REFUND_PROCESSING"
+    assert r.json()["provider_refund_id"] == "rfnd_pending_50"
+
+    # Sync checks Razorpay and promotes to REFUNDED once processed
+    with patch.object(
+        razorpay_gateway,
+        "fetch_refund",
+        return_value={"provider_refund_id": "rfnd_pending_50", "status": "processed", "raw": {}},
+    ):
+        s = client.post(f"/api/v1/wallet/topups/{t.id}/sync-refund", headers=student_headers)
+    assert s.status_code == 200, s.text
+    assert s.json()["status"] == "REFUNDED"
+    assert s.json()["provider_refund_id"] == "rfnd_pending_50"
+
+    # A wallet-paid order refunded back to wallet (original_provider_payment_id='order:...')
+    # MUST NOT appear in wallet_credits for Razorpay source refund and MUST return 409 if called directly
+    canteen, item = _make_item(db_session, name="Master WalletOnly", slug="master-wallet-only", stock=5, price="20.00")
+    wallet = wallet_service.get_or_create_wallet(db_session, student.id, for_update=True)
+    wallet.balance = Decimal("20.00")
+    db_session.commit()
+    out = order_service.checkout_order(
+        db_session,
+        CheckoutRequest(
+            canteen_id=canteen.id, order_type="pickup", order_channel="web",
+            payment_method="wallet", use_cart=False,
+            direct_items=[CheckoutItemDirectIn(food_item_id=item.id, quantity=1)],
+            accepted_policy=True,
+        ),
+        user_id=student.id,
+    )
+    payment_service.pay_order_with_wallet(db_session, order_id=out.id, user_id=student.id)
+    rf_w = srs.create_refund_request(
+        db_session, order_id=out.id, method="wallet",
+        reason="Refund wallet-paid order", idempotency_key="idem-wallet-only-20",
+    )
+    srcs = client.get("/api/v1/wallet/refundable-sources", headers=student_headers)
+    assert srcs.status_code == 200
+    assert not any(c["id"] == str(rf_w.id) for c in srcs.json().get("wallet_credits", []))
+
+    blk = client.post(
+        f"/api/v1/wallet/credits/{rf_w.id}/refund-to-source",
+        json={"confirm_checked": True, "confirmation_text": "REFUND", "password": "Student@12345"},
+        headers=student_headers,
+    )
+    assert blk.status_code == 409

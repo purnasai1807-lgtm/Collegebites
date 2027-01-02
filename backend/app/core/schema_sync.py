@@ -194,6 +194,10 @@ def _schema_needs_sync(insp) -> bool:
         rt_cols = {c["name"] for c in insp.get_columns("refund_transactions")}
         if any(col not in rt_cols for col in ("refund_method", "user_id", "wallet_transaction_id", "is_partial")):
             return True
+    if insp.has_table("wallet_topups"):
+        wtup_cols = {c["name"] for c in insp.get_columns("wallet_topups")}
+        if "provider_refund_id" not in wtup_cols:
+            return True
     return False
 
 
@@ -780,6 +784,15 @@ def _apply_idempotent_ddl(target_engine: Engine) -> None:
             else:
                 conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_refund_tx_wallet_transaction_id ON refund_transactions (wallet_transaction_id)"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_refund_tx_order_payment ON refund_transactions (order_id, original_provider_payment_id)"))
+        if insp.has_table("wallet_topups"):
+            wtup_cols = {c["name"] for c in insp.get_columns("wallet_topups")}
+            if "provider_refund_id" not in wtup_cols:
+                if dialect == "postgresql":
+                    conn.execute(text("ALTER TABLE wallet_topups ADD COLUMN IF NOT EXISTS provider_refund_id VARCHAR(120)"))
+                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_wallet_topups_provider_refund_id ON wallet_topups (provider_refund_id)"))
+                else:
+                    conn.execute(text("ALTER TABLE wallet_topups ADD COLUMN provider_refund_id VARCHAR(120)"))
+                    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_wallet_topups_provider_refund_id ON wallet_topups (provider_refund_id)"))
 
 
 def ensure_default_college_owner_if_missing(target_engine: Engine) -> bool:

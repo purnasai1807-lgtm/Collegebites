@@ -36,6 +36,7 @@ interface RefundableSources {
     amount: string;
     razorpay_order_id: string;
     razorpay_payment_id?: string | null;
+    provider_refund_id?: string | null;
     status: string;
     created_at?: string | null;
     can_auto_refund: boolean;
@@ -335,6 +336,32 @@ export const WalletPage: React.FC = () => {
                       >
                         Refund Now
                       </Button>
+                    ) : t.status === "REFUND_PROCESSING" ? (
+                      <div className="flex flex-col items-end gap-1">
+                        <Badge tone="amber">{t.status}</Badge>
+                        {t.provider_refund_id && (
+                          <span className="font-mono text-[10px] text-slate-600">{t.provider_refund_id}</span>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={busy}
+                          onClick={async () => {
+                            setBusy(true);
+                            try {
+                              const r = await api.post(`/wallet/topups/${t.id}/sync-refund`);
+                              pushToast(r.data?.message || `Status: ${r.data?.status}`, r.data?.status === "REFUNDED" ? "success" : "info");
+                              refreshWallet();
+                            } catch (err) {
+                              pushToast(getApiError(err, "Could not check Razorpay status"), "error");
+                            } finally {
+                              setBusy(false);
+                            }
+                          }}
+                        >
+                          Check Status
+                        </Button>
+                      </div>
                     ) : (
                       <Badge tone={t.status === "REFUNDED" ? "green" : "amber"}>{t.status}</Badge>
                     )}

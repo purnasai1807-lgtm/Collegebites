@@ -138,6 +138,19 @@ def refund_my_wallet_topup(
     )
 
 
+@router.post("/wallet/topups/{topup_id}/sync-refund")
+def sync_my_wallet_topup_refund(
+    topup_id: UUID,
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+):
+    return wallet_service.sync_wallet_topup_refund(
+        db,
+        topup_id=topup_id,
+        user_id=principal.user.id,
+    )
+
+
 @router.post("/wallet/credits/{refund_id}/refund-to-source")
 def refund_my_wallet_credit_to_source(
     refund_id: UUID,

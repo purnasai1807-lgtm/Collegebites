@@ -1187,7 +1187,9 @@ def handle_razorpay_webhook(db: Session, raw_body: bytes, x_razorpay_signature: 
 
     elif event_type in ("refund.created", "refund.processed", "refund.failed"):
         refund_entity = (payload_root.get("refund") or {}).get("entity") or {}
+        from app.models.wallet import WalletTopup
         from app.services.stock_reservation_service import handle_razorpay_refund_webhook
+        from app.services.wallet_service import credit_wallet
 
         handle_razorpay_refund_webhook(
             db,
@@ -1195,6 +1197,31 @@ def handle_razorpay_webhook(db: Session, raw_body: bytes, x_razorpay_signature: 
             refund_entity=refund_entity,
             payment_entity=payment_entity,
         )
+        # Also update WalletTopup refunds if this webhook belongs to a wallet top-up
+        rf_pid = str(refund_entity.get("payment_id") or payment_entity.get("id") or "").strip()
+        rf_rid = str(refund_entity.get("id") or "").strip()
+        wtup = None
+        if rf_rid:
+            wtup = db.scalar(select(WalletTopup).where(WalletTopup.provider_refund_id == rf_rid).with_for_update())
+        if wtup is None and rf_pid:
+            wtup = db.scalar(select(WalletTopup).where(WalletTopup.razorpay_payment_id == rf_pid).with_for_update())
+        if wtup is not None:
+            if rf_rid:
+                wtup.provider_refund_id = rf_rid
+            if event_type == "refund.processed":
+                wtup.status = "REFUNDED"
+                wtup.failure_reason = None
+            elif event_type == "refund.failed" and wtup.status == "REFUND_PROCESSING":
+                credit_wallet(
+                    db,
+                    user_id=wtup.user_id,
+                    amount=wtup.amount,
+                    entry_type="refund",
+                    reference=f"topup_refund_wh_restore:{wtup.id}:{rf_rid or event_id}",
+                    description=f"Restored wallet balance after webhook refund.failed ({rf_rid or wtup.id})",
+                )
+                wtup.status = "CONFIRMED"
+                wtup.failure_reason = str(refund_entity.get("error_description") or "Razorpay refund failed")[:255]
         evt.processed = True
         evt.processed_at = datetime.now(timezone.utc)
         db.commit()
