@@ -706,7 +706,7 @@ def test_15_double_verified_topup_auto_refund_and_guards(client, db_session: Ses
         headers=student_headers,
     ).status_code == 403
 
-    # Gateway rejection restores wallet balance automatically
+    # Gateway rejection restores wallet balance automatically — AND retry on the SAME topup now succeeds!
     with patch.object(razorpay_gateway, "create_refund", side_effect=RuntimeError("Gateway rejected")):
         fail_res = client.post(
             f"/api/v1/wallet/topups/{topup.id}/refund",
@@ -717,24 +717,8 @@ def test_15_double_verified_topup_auto_refund_and_guards(client, db_session: Ses
     db_session.expire_all()
     assert wallet_service.get_or_create_wallet(db_session, student.id).balance == Decimal("200.00")
 
-    # Successful double-verified refund debits wallet to 0.00 and marks topup REFUNDED
-    # Use fresh topup id since restore reference is unique per topup
-    topup2 = WalletTopup(
-        wallet_id=wallet.id,
-        user_id=student.id,
-        amount=Decimal("200.00"),
-        currency="INR",
-        provider="razorpay",
-        razorpay_order_id="order_topup_auto_200b",
-        razorpay_payment_id="pay_topup_auto_200b",
-        status="CONFIRMED",
-    )
-    db_session.add(topup2)
-    db_session.commit()
-    db_session.refresh(topup2)
-
     ok_res = client.post(
-        f"/api/v1/wallet/topups/{topup2.id}/refund",
+        f"/api/v1/wallet/topups/{topup.id}/refund",
         json={"confirm_checked": True, "confirmation_text": "REFUND", "password": "Student@12345"},
         headers=student_headers,
     )
@@ -794,3 +778,93 @@ def test_16_double_verified_pre_prep_order_auto_refund_and_preparing_blocked(cli
         headers=student_headers,
     )
     assert blk.status_code == 409
+
+
+def test_17_spent_amount_cannot_refund_and_repeat_remaining_wallet_refund(client, db_session: Session):
+    from app.models.wallet import WalletTopup
+
+    canteen, item = _make_item(db_session, name="Master RepeatItem", slug="master-repeat-item", stock=5, price="120.00")
+    student = db_session.scalar(select(User).where(User.email == "student@collegebites.edu"))
+    assert student is not None
+    student_headers = login_as(client, "student@collegebites.edu", "Student@12345")["headers"]
+
+    # Scenario A: Two unspent top-ups (100 + 150 = 250) -> refund #1 (100 -> 150 remains) -> repeat refund #2 (150 -> 0)
+    wallet = wallet_service.get_or_create_wallet(db_session, student.id, for_update=True)
+    wallet.balance = Decimal("250.00")
+    now = datetime.now(timezone.utc)
+    t1 = WalletTopup(
+        wallet_id=wallet.id, user_id=student.id, amount=Decimal("100.00"), currency="INR",
+        provider="razorpay", razorpay_order_id="ord_rep_1", razorpay_payment_id="pay_rep_1",
+        status="CONFIRMED", confirmed_at=now - timedelta(minutes=10),
+    )
+    t2 = WalletTopup(
+        wallet_id=wallet.id, user_id=student.id, amount=Decimal("150.00"), currency="INR",
+        provider="razorpay", razorpay_order_id="ord_rep_2", razorpay_payment_id="pay_rep_2",
+        status="CONFIRMED", confirmed_at=now - timedelta(minutes=5),
+    )
+    db_session.add_all([t1, t2])
+    db_session.commit()
+    db_session.refresh(t1)
+    db_session.refresh(t2)
+
+    r1 = client.post(
+        f"/api/v1/wallet/topups/{t1.id}/refund",
+        json={"confirm_checked": True, "confirmation_text": "REFUND", "password": "Student@12345"},
+        headers=student_headers,
+    )
+    assert r1.status_code == 200, r1.text
+    r2 = client.post(
+        f"/api/v1/wallet/topups/{t2.id}/refund",
+        json={"confirm_checked": True, "confirmation_text": "REFUND", "password": "Student@12345"},
+        headers=student_headers,
+    )
+    assert r2.status_code == 200, r2.text
+    db_session.expire_all()
+    assert wallet_service.get_or_create_wallet(db_session, student.id).balance == Decimal("0.00")
+
+    # Scenario B: Top-up 120, purchase with it (even if balance later replenished!) -> CANNOT refund (409)
+    wallet = wallet_service.get_or_create_wallet(db_session, student.id, for_update=True)
+    wallet.balance = Decimal("120.00")
+    t_spent = WalletTopup(
+        wallet_id=wallet.id, user_id=student.id, amount=Decimal("120.00"), currency="INR",
+        provider="razorpay", razorpay_order_id="ord_spent_120", razorpay_payment_id="pay_spent_120",
+        status="CONFIRMED", confirmed_at=now - timedelta(minutes=2),
+    )
+    db_session.add(t_spent)
+    db_session.commit()
+    wallet_service.debit_wallet(
+        db_session, user_id=student.id, amount=Decimal("120.00"),
+        entry_type="purchase", reference="spent_order_test:120", description="Purchased meal",
+    )
+    # Replenish balance to 120 from elsewhere — old spent top-up MUST STILL be blocked!
+    wallet_service.credit_wallet(
+        db_session, user_id=student.id, amount=Decimal("120.00"),
+        entry_type="topup", reference="later_topup:120", description="Later funds",
+    )
+    db_session.commit()
+
+    spent_res = client.post(
+        f"/api/v1/wallet/topups/{t_spent.id}/refund",
+        json={"confirm_checked": True, "confirmation_text": "REFUND", "password": "Student@12345"},
+        headers=student_headers,
+    )
+    assert spent_res.status_code == 409
+    assert "purchase" in spent_res.json()["detail"].lower()
+
+    # Scenario C: Order refunded to Wallet (still unspent) -> repeat refund to original Razorpay payment succeeds!
+    order_c, _pay_c = _create_paid_user_order(db_session, user=student, canteen=canteen, item=item, qty=1, pay_suffix="w2src120")
+    rf_wallet = srs.create_refund_request(
+        db_session, order_id=order_c.id, method="wallet",
+        reason="First refund to wallet", idempotency_key="idem-w2src-120",
+    )
+    assert rf_wallet.status == "REFUNDED"
+    bal_before_src = wallet_service.get_or_create_wallet(db_session, student.id).balance
+    w2src_res = client.post(
+        f"/api/v1/wallet/credits/{rf_wallet.id}/refund-to-source",
+        json={"confirm_checked": True, "confirmation_text": "REFUND", "password": "Student@12345"},
+        headers=student_headers,
+    )
+    assert w2src_res.status_code == 200, w2src_res.text
+    assert w2src_res.json()["status"] == "REFUNDED"
+    db_session.expire_all()
+    assert wallet_service.get_or_create_wallet(db_session, student.id).balance == bal_before_src - Decimal("120.00")

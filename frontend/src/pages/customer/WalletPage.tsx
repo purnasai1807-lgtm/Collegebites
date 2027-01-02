@@ -41,6 +41,16 @@ interface RefundableSources {
     can_auto_refund: boolean;
     ineligible_reason?: string | null;
   }>;
+  wallet_credits?: Array<{
+    id: string;
+    refund_reference: string;
+    order_number?: string | null;
+    amount: string;
+    status: string;
+    original_provider_payment_id?: string | null;
+    can_auto_refund: boolean;
+    ineligible_reason?: string | null;
+  }>;
   orders: Array<{
     id: string;
     order_number: string;
@@ -64,6 +74,7 @@ export const WalletPage: React.FC = () => {
   // Double-verified instant auto-refund modal state
   const [autoRefundTarget, setAutoRefundTarget] = useState<
     | { kind: "topup"; id: string; label: string; amount: string }
+    | { kind: "credit"; id: string; label: string; amount: string }
     | { kind: "order"; id: string; label: string; amount: string }
     | null
   >(null);
@@ -100,10 +111,13 @@ export const WalletPage: React.FC = () => {
   };
 
   const openAutoRefundModal = (
-    target: { kind: "topup"; id: string; label: string; amount: string } | { kind: "order"; id: string; label: string; amount: string }
+    target:
+      | { kind: "topup"; id: string; label: string; amount: string }
+      | { kind: "credit"; id: string; label: string; amount: string }
+      | { kind: "order"; id: string; label: string; amount: string }
   ) => {
     setAutoRefundTarget(target);
-    setRefundMethod(target.kind === "topup" ? "razorpay" : "wallet");
+    setRefundMethod(target.kind === "order" ? "wallet" : "razorpay");
     setConfirmChecked(false);
     setConfirmText("");
     setConfirmPassword("");
@@ -125,6 +139,13 @@ export const WalletPage: React.FC = () => {
           password: confirmPassword,
         });
         pushToast(res.data?.message || `₹${autoRefundTarget.amount} refund initiated.`, "success");
+      } else if (autoRefundTarget.kind === "credit") {
+        const res = await api.post(`/wallet/credits/${autoRefundTarget.id}/refund-to-source`, {
+          confirm_checked: confirmChecked,
+          confirmation_text: confirmText.trim(),
+          password: confirmPassword,
+        });
+        pushToast(res.data?.message || `₹${autoRefundTarget.amount} sent back to original payment method.`, "success");
       } else {
         const res = await api.post("/refunds/self-cancel-refund", {
           order_id: autoRefundTarget.id,
@@ -365,6 +386,50 @@ export const WalletPage: React.FC = () => {
             )}
           </div>
         </div>
+
+        {/* Remaining unspent wallet refunds (repeat refund to original payment method) */}
+        {(refundable?.wallet_credits || []).length > 0 && (
+          <div className="rounded-xl border border-[#76010d]/15 bg-white p-3.5 space-y-2.5">
+            <div className="text-xs font-extrabold text-slate-900">
+              Remaining Wallet Refund Credits ({refundable?.wallet_credits?.length ?? 0})
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Amounts refunded into your wallet earlier that remain unspent can be sent back to your original payment method. Once used for a purchase, they cannot be refunded.
+            </p>
+            <div className="grid gap-2 md:grid-cols-2">
+              {(refundable?.wallet_credits || []).map((c) => (
+                <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 p-2.5 text-xs">
+                  <div>
+                    <div className="font-extrabold text-slate-900">₹{c.amount} • {c.order_number || c.refund_reference}</div>
+                    <div className="font-mono text-[10px] text-slate-500">{c.refund_reference}</div>
+                    {c.ineligible_reason && (
+                      <div className="text-[10px] text-amber-700 mt-0.5">{c.ineligible_reason}</div>
+                    )}
+                  </div>
+                  {c.can_auto_refund ? (
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={busy}
+                      onClick={() =>
+                        openAutoRefundModal({
+                          kind: "credit",
+                          id: c.id,
+                          label: `Wallet Refund ${c.refund_reference}`,
+                          amount: c.amount,
+                        })
+                      }
+                    >
+                      Refund to Source
+                    </Button>
+                  ) : (
+                    <Badge tone={c.status === "REFUNDED" ? "green" : "amber"}>{c.status}</Badge>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </Card>
 
       <Card className="p-5 space-y-3">

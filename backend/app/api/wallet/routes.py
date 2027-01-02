@@ -138,6 +138,27 @@ def refund_my_wallet_topup(
     )
 
 
+@router.post("/wallet/credits/{refund_id}/refund-to-source")
+def refund_my_wallet_credit_to_source(
+    refund_id: UUID,
+    payload: DoubleVerifiedTopupRefundIn,
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+):
+    if not payload.confirm_checked:
+        raise HTTPException(status_code=400, detail="Please tick the confirmation checkbox to proceed.")
+    if payload.confirmation_text.strip().upper() != "REFUND":
+        raise HTTPException(status_code=400, detail="Type REFUND exactly to confirm this automatic refund.")
+    if not verify_password(payload.password, principal.user.password_hash):
+        raise HTTPException(status_code=403, detail="Account password verification failed. Refund cancelled.")
+    return wallet_service.auto_refund_wallet_credit_to_source(
+        db,
+        refund_id=refund_id,
+        user_id=principal.user.id,
+        reason=payload.reason,
+    )
+
+
 @router.get("/admin/pending-refunds")
 def admin_list_pending_refunds(
     status_filter: Optional[str] = Query(default=None, alias="status"),
