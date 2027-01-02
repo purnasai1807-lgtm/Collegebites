@@ -197,13 +197,13 @@ export const CashierPOSPage: React.FC = () => {
   );
 
   return (
-    <div className="mx-auto max-w-[1440px] px-4 py-5 space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#380106] p-4 text-white">
-        <div className="flex items-center gap-3">
+    <div className="mx-auto max-w-[1440px] px-4 py-5 space-y-4">
+      <div className="cb-ops-bar">
+        <div className="flex items-center gap-3 min-w-0">
           <BrandLogo size="md" variant="dark" />
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl font-extrabold">Cashier Point of Sale (POS)</h1>
+              <h1 className="text-lg sm:text-xl font-extrabold tracking-tight">Cashier Point of Sale (POS)</h1>
               <RealtimeStatusBadge status={posSyncStatus} lastSyncedAt={posLastSyncedAt} darkSurface />
             </div>
             <p className="text-xs text-[#fdedce]/80">
@@ -211,11 +211,11 @@ export const CashierPOSPage: React.FC = () => {
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="cb-ops-controls">
           <Select
             value={activeCanteenId}
             onChange={(e) => setCanteenId(e.target.value)}
-            className="w-48 bg-slate-800 border-slate-700 text-white"
+            className="h-8 w-44 py-0 text-xs rounded-lg bg-slate-800 border-slate-700 text-white"
           >
             {canteens.map((c) => (
               <option key={c.id} value={c.id}>
@@ -227,7 +227,7 @@ export const CashierPOSPage: React.FC = () => {
             <Select
               value={activeCounterId}
               onChange={(e) => setCounterId(e.target.value)}
-              className="w-40 bg-slate-800 border-slate-700 text-white"
+              className="h-8 w-40 py-0 text-xs rounded-lg bg-slate-800 border-slate-700 text-white"
             >
               {activeCanteen.counters
                 .filter((c) => c.is_active)
@@ -238,7 +238,7 @@ export const CashierPOSPage: React.FC = () => {
                 ))}
             </Select>
           )}
-          <label className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800 border border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-white cursor-pointer">
+          <label className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-slate-800 border border-slate-700 px-3 text-xs font-semibold text-white cursor-pointer">
             <input
               type="checkbox"
               checked={autoPrintPos}
@@ -246,8 +246,13 @@ export const CashierPOSPage: React.FC = () => {
             />
             Auto-Print
           </label>
+        </div>
+      </div>
+
+      <div className="rounded-2xl border border-slate-200/80 bg-white px-3 py-2 shadow-sm">
+        <div className="cb-tab-rail pb-0">
           {(["pos", "orders", "shift"] as const).map((t) => (
-            <Button key={t} size="sm" variant={tab === t ? "primary" : "outline"} onClick={() => setTab(t)}>
+            <Button key={t} size="sm" variant={tab === t ? "secondary" : "ghost"} onClick={() => setTab(t)}>
               {t === "pos"
                 ? "Digital Walk-in POS"
                 : t === "orders"

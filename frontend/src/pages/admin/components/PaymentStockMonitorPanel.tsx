@@ -254,19 +254,19 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
         </div>
       </Card>
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-7 gap-3">
         {kpis.map((k) => (
-          <Card key={k.label} className="p-3">
-            <div className="text-[11px] font-semibold text-slate-500">{k.label}</div>
-            <div className={`text-2xl font-black mt-1 ${k.tone}`}>{k.value}</div>
+          <Card key={k.label} className="p-3.5 flex flex-col justify-between">
+            <div className="text-[11px] font-semibold text-slate-500 leading-snug">{k.label}</div>
+            <div className={`text-2xl font-black tabular-nums mt-1.5 ${k.tone}`}>{k.value}</div>
           </Card>
         ))}
       </div>
 
-      <Card className="p-4 space-y-3">
+      <Card className="p-4 sm:p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-bold text-slate-900">Unified Refund Transactions ({refunds.length})</h3>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" variant="outline" onClick={() => void handleExportRefundsCsv()}>
               <Download className="h-3.5 w-3.5" /> Export CSV
             </Button>
@@ -275,15 +275,15 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
             </Button>
           </div>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap gap-1">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between rounded-xl bg-slate-50/80 border border-slate-100 p-2">
+          <div className="cb-tab-rail pb-0">
             {["", "REFUND_PENDING", "REFUND_PROCESSING", "REFUNDED", "REFUND_FAILED", "REJECTED"].map((st) => (
               <Button key={st || "all"} size="sm" variant={refFilter === st ? "secondary" : "outline"} onClick={() => setRefFilter(st)}>
                 {st || "All Status"}
               </Button>
             ))}
           </div>
-          <div className="flex flex-wrap gap-1">
+          <div className="flex items-center gap-1.5 shrink-0">
             {["", "wallet", "razorpay"].map((m) => (
               <Button key={m || "allm"} size="sm" variant={refMethodFilter === m ? "secondary" : "outline"} onClick={() => setRefMethodFilter(m)}>
                 {m === "wallet" ? "Wallet" : m === "razorpay" ? "Razorpay" : "All Methods"}
@@ -292,35 +292,35 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
           </div>
         </div>
         {refunds.length === 0 ? (
-          <div className="text-xs text-slate-500">No refund transactions recorded.</div>
+          <div className="py-6 text-center text-xs text-slate-500">No refund transactions recorded.</div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead className="text-slate-500 border-b">
+          <div className="overflow-x-auto rounded-xl border border-slate-100">
+            <table className="cb-ops-table">
+              <thead className="bg-slate-50/70">
                 <tr>
-                  <th className="py-2 pr-3">Refund Ref</th>
-                  <th className="py-2 pr-3">Order</th>
-                  <th className="py-2 pr-3">Method</th>
-                  <th className="py-2 pr-3">Amount</th>
-                  <th className="py-2 pr-3">Status</th>
-                  <th className="py-2 pr-3">Retries</th>
-                  <th className="py-2 pr-3">Reason</th>
-                  <th className="py-2">Actions</th>
+                  <th>Refund Ref</th>
+                  <th>Order</th>
+                  <th>Method</th>
+                  <th>Amount</th>
+                  <th>Status</th>
+                  <th>Retries</th>
+                  <th>Reason</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
                 {refunds.map((r) => (
-                  <tr key={r.id} className="border-b border-slate-100">
-                    <td className="py-2 pr-3 font-mono font-semibold">{r.refund_reference}</td>
-                    <td className="py-2 pr-3 font-mono">{r.order_number || r.order_id.slice(0, 8)}</td>
-                    <td className="py-2 pr-3">
+                  <tr key={r.id} className="hover:bg-slate-50/60 transition-colors">
+                    <td className="font-mono font-semibold whitespace-nowrap">{r.refund_reference}</td>
+                    <td className="font-mono whitespace-nowrap">{r.order_number || r.order_id.slice(0, 8)}</td>
+                    <td>
                       <Badge tone={r.refund_method === "wallet" ? "green" : "blue"}>
                         {r.refund_method || r.provider || "razorpay"}
                         {r.is_partial ? " (partial)" : ""}
                       </Badge>
                     </td>
-                    <td className="py-2 pr-3 font-bold">₹{r.amount}</td>
-                    <td className="py-2 pr-3">
+                    <td className="font-bold tabular-nums whitespace-nowrap">₹{r.amount}</td>
+                    <td>
                       <Badge
                         tone={
                           r.status === "REFUNDED"
@@ -333,32 +333,34 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
                         {r.status}
                       </Badge>
                     </td>
-                    <td className="py-2 pr-3">{r.retry_count}/{r.max_retries}</td>
-                    <td className="py-2 pr-3 max-w-xs truncate">{r.failure_reason || r.reason}</td>
-                    <td className="py-2 flex flex-wrap gap-1.5">
-                      <Button size="sm" variant="outline" onClick={() => setTimelineOrderId(r.order_id)}>
-                        <Eye className="h-3 w-3" /> Inspect
-                      </Button>
-                      {r.status === "REFUND_PENDING" && (
-                        <>
-                          <Button size="sm" variant="primary" disabled={busy} onClick={() => void handleApproveRefund(r.id)}>
-                            Approve
-                          </Button>
-                          <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleRejectRefund(r.id)}>
-                            Reject
-                          </Button>
-                        </>
-                      )}
-                      {r.status === "REFUND_FAILED" && (
-                        <Button size="sm" variant="primary" disabled={busy} onClick={() => void handleRetryRefund(r.id)}>
-                          Retry
+                    <td className="tabular-nums whitespace-nowrap">{r.retry_count}/{r.max_retries}</td>
+                    <td className="max-w-[220px] truncate">{r.failure_reason || r.reason}</td>
+                    <td>
+                      <div className="flex items-center gap-1.5 whitespace-nowrap">
+                        <Button size="sm" variant="outline" onClick={() => setTimelineOrderId(r.order_id)}>
+                          <Eye className="h-3 w-3" /> Inspect
                         </Button>
-                      )}
-                      {r.status === "REFUND_FAILED" && r.refund_method !== "wallet" && r.user_id && (
-                        <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleSwitchToWallet(r.id)}>
-                          Credit Wallet
-                        </Button>
-                      )}
+                        {r.status === "REFUND_PENDING" && (
+                          <>
+                            <Button size="sm" variant="primary" disabled={busy} onClick={() => void handleApproveRefund(r.id)}>
+                              Approve
+                            </Button>
+                            <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleRejectRefund(r.id)}>
+                              Reject
+                            </Button>
+                          </>
+                        )}
+                        {r.status === "REFUND_FAILED" && (
+                          <Button size="sm" variant="primary" disabled={busy} onClick={() => void handleRetryRefund(r.id)}>
+                            Retry
+                          </Button>
+                        )}
+                        {r.status === "REFUND_FAILED" && r.refund_method !== "wallet" && r.user_id && (
+                          <Button size="sm" variant="outline" disabled={busy} onClick={() => void handleSwitchToWallet(r.id)}>
+                            Credit Wallet
+                          </Button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -368,10 +370,10 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
         )}
       </Card>
 
-      <Card className="p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="font-bold text-slate-900">Stock Reservations ({reservations.length})</h3>
-          <div className="flex flex-wrap gap-1">
+      <Card className="p-4 sm:p-5 space-y-3">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+          <h3 className="font-bold text-slate-900 shrink-0">Stock Reservations ({reservations.length})</h3>
+          <div className="cb-tab-rail pb-0">
             {["", "RESERVED", "PAYMENT_PENDING", "PAYMENT_SUCCESS", "EXPIRED", "RELEASED", "REFUND_PENDING", "REFUNDED"].map((st) => (
               <Button key={st || "all"} size="sm" variant={resFilter === st ? "secondary" : "outline"} onClick={() => setResFilter(st)}>
                 {st || "All"}
@@ -380,29 +382,29 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
           </div>
         </div>
         {reservations.length === 0 ? (
-          <div className="text-xs text-slate-500">No stock reservations found.</div>
+          <div className="py-6 text-center text-xs text-slate-500">No stock reservations found.</div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-xs text-left">
-              <thead className="text-slate-500 border-b">
+          <div className="overflow-x-auto rounded-xl border border-slate-100">
+            <table className="cb-ops-table">
+              <thead className="bg-slate-50/70">
                 <tr>
-                  <th className="py-2 pr-3">Code</th>
-                  <th className="py-2 pr-3">Order</th>
-                  <th className="py-2 pr-3">Items</th>
-                  <th className="py-2 pr-3">Status</th>
-                  <th className="py-2 pr-3">Expires</th>
-                  <th className="py-2">Inspect</th>
+                  <th>Code</th>
+                  <th>Order</th>
+                  <th>Items</th>
+                  <th>Status</th>
+                  <th>Expires</th>
+                  <th>Inspect</th>
                 </tr>
               </thead>
               <tbody>
                 {reservations.map((r) => (
-                  <tr key={r.id} className="border-b border-slate-100">
-                    <td className="py-2 pr-3 font-mono font-semibold">{r.reservation_code}</td>
-                    <td className="py-2 pr-3 font-mono">{r.order_number || r.order_id.slice(0, 8)}</td>
-                    <td className="py-2 pr-3">
+                  <tr key={r.id} className="hover:bg-slate-50/60 transition-colors">
+                    <td className="font-mono font-semibold whitespace-nowrap">{r.reservation_code}</td>
+                    <td className="font-mono whitespace-nowrap">{r.order_number || r.order_id.slice(0, 8)}</td>
+                    <td className="max-w-[260px] truncate">
                       {(r.items || []).map((i: any) => `${i.item_name} ×${i.quantity}`).join(", ")}
                     </td>
-                    <td className="py-2 pr-3">
+                    <td>
                       <Badge
                         tone={
                           r.status === "PAYMENT_SUCCESS" || r.status === "REFUNDED"
@@ -415,8 +417,8 @@ export const PaymentStockMonitorPanel: React.FC<{ activeCanteenId: string }> = (
                         {r.status}
                       </Badge>
                     </td>
-                    <td className="py-2 pr-3">{r.expires_at ? new Date(r.expires_at).toLocaleTimeString() : "-"}</td>
-                    <td className="py-2">
+                    <td className="whitespace-nowrap">{r.expires_at ? new Date(r.expires_at).toLocaleTimeString() : "-"}</td>
+                    <td>
                       <Button size="sm" variant="outline" onClick={() => setTimelineOrderId(r.order_id)}>
                         <Eye className="h-3 w-3" /> Timeline
                       </Button>

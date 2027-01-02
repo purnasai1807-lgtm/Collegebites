@@ -458,17 +458,17 @@ export const KitchenDisplayPage: React.FC = () => {
   };
 
   return (
-    <div className="mx-auto max-w-[1440px] px-4 py-5 space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#380106] p-4 text-white">
-        <div className="flex items-center gap-3">
+    <div className="mx-auto max-w-[1440px] px-4 py-5 space-y-4">
+      <div className="cb-ops-bar">
+        <div className="flex items-center gap-3 min-w-0">
           <BrandLogo size="md" variant="dark" />
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl font-extrabold">Kitchen Display System (KDS)</h1>
+              <h1 className="text-lg sm:text-xl font-extrabold tracking-tight">Kitchen Display System (KDS)</h1>
               <RealtimeStatusBadge status={kdsSyncStatus} lastSyncedAt={kdsLastSyncedAt} darkSurface />
               {overdueCount > 0 && (
                 <Badge tone="red">
-                  <AlertTriangle className="h-3 w-3 inline mr-1" />
+                  <AlertTriangle className="h-3 w-3" />
                   {overdueCount} Overdue
                 </Badge>
               )}
@@ -478,17 +478,98 @@ export const KitchenDisplayPage: React.FC = () => {
             </p>
           </div>
         </div>
+        <div className="cb-ops-controls">
+          <Button size="sm" variant="outline" onClick={() => setShowAvailabilityModal(true)}>
+            <AlertTriangle className="h-3.5 w-3.5 text-amber-600" /> Availability
+          </Button>
+          <Button size="sm" variant="outline" onClick={() => setShowWasteModal(true)}>
+            <Trash2 className="h-3.5 w-3.5 text-red-500" /> Prep &amp; Waste
+          </Button>
+          <Button
+            size="sm"
+            variant={soundEnabled ? "primary" : "outline"}
+            onClick={() => {
+              setSoundEnabled(!soundEnabled);
+              if (!soundEnabled) playOrderAlertChime();
+            }}
+          >
+            {soundEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+            {soundEnabled ? "Sound ON" : "Muted"}
+          </Button>
+        </div>
+      </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Search className="absolute left-2.5 top-2.5 h-3.5 w-3.5 text-slate-400" />
+      {/* Unified Filter & View Bar */}
+      <div className="rounded-2xl border border-slate-200/80 bg-white p-3 shadow-sm space-y-2.5">
+        <div className="cb-tab-rail pb-0">
+          <Button size="sm" variant={kdsView === "orders" ? "secondary" : "ghost"} onClick={() => setKdsView("orders")}>
+            Live Order Board ({orders.length})
+          </Button>
+          <Button size="sm" variant={kdsView === "grouped" ? "secondary" : "ghost"} onClick={() => setKdsView("grouped")}>
+            Item-Grouped KDS View
+          </Button>
+          <Button size="sm" variant={kdsView === "production" ? "secondary" : "ghost"} onClick={() => setKdsView("production")}>
+            Production Planning, Recipes &amp; Batches
+          </Button>
+          <Button size="sm" variant={kdsView === "printer_recovery" ? "secondary" : "ghost"} onClick={() => setKdsView("printer_recovery")}>
+            <Printer className="h-3.5 w-3.5" /> Auto Printer &amp; Recovery
+          </Button>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5">
+          <div className="relative flex-1 min-w-[160px] max-w-xs">
+            <Search className="absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
             <Input
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Token / Order..."
-              className="pl-8 w-40 bg-slate-800 border-slate-700 text-white placeholder:text-slate-400"
+              placeholder="Search Token / Order..."
+              className="h-8 pl-8 py-0 text-xs rounded-lg"
             />
           </div>
+          <Select
+            value={unifiedFeedCanteenId}
+            disabled={!isCollegeWide && Boolean(user?.assigned_canteen_id)}
+            onChange={(e) => {
+              setCanteenId(e.target.value);
+              setKitchenId("");
+              setStationId("");
+            }}
+            className="h-8 w-44 py-0 text-xs rounded-lg"
+          >
+            {isCollegeWide && <option value="">All Cafeteria Orders</option>}
+            {canteens.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </Select>
+          {stations.length > 0 && (
+            <Select
+              value={stationId}
+              onChange={(e) => setStationId(e.target.value)}
+              className="h-8 w-40 py-0 text-xs rounded-lg"
+            >
+              <option value="">All Stations</option>
+              {stations.map((s: any) => (
+                <option key={s.id} value={s.id}>
+                  {s.name} ({s.pending_units} items)
+                </option>
+              ))}
+            </Select>
+          )}
+          {canteenDetail?.kitchens && canteenDetail.kitchens.length > 0 && (
+            <Select
+              value={kitchenId}
+              onChange={(e) => setKitchenId(e.target.value)}
+              className="h-8 w-36 py-0 text-xs rounded-lg"
+            >
+              <option value="">All Kitchens</option>
+              {canteenDetail.kitchens.map((k) => (
+                <option key={k.id} value={k.id}>
+                  {k.name}
+                </option>
+              ))}
+            </Select>
+          )}
           <Button
             size="sm"
             variant={delayedOnly ? "danger" : "outline"}
@@ -504,84 +585,7 @@ export const KitchenDisplayPage: React.FC = () => {
           >
             {includeStale ? "Showing Prior-Day" : "Prior-Day Tickets"}
           </Button>
-          <Select
-            value={unifiedFeedCanteenId}
-            disabled={!isCollegeWide && Boolean(user?.assigned_canteen_id)}
-            onChange={(e) => {
-              setCanteenId(e.target.value);
-              setKitchenId("");
-              setStationId("");
-            }}
-            className="w-48 bg-slate-800 border-slate-700 text-white"
-          >
-            {isCollegeWide && <option value="">All Cafeteria Orders</option>}
-            {canteens.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name}
-              </option>
-            ))}
-          </Select>
-          {stations.length > 0 && (
-            <Select
-              value={stationId}
-              onChange={(e) => setStationId(e.target.value)}
-              className="w-44 bg-slate-800 border-slate-700 text-white"
-            >
-              <option value="">All Stations</option>
-              {stations.map((s: any) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.pending_units} items)
-                </option>
-              ))}
-            </Select>
-          )}
-          {canteenDetail?.kitchens && canteenDetail.kitchens.length > 0 && (
-            <Select
-              value={kitchenId}
-              onChange={(e) => setKitchenId(e.target.value)}
-              className="w-40 bg-slate-800 border-slate-700 text-white"
-            >
-              <option value="">All Kitchens</option>
-              {canteenDetail.kitchens.map((k) => (
-                <option key={k.id} value={k.id}>
-                  {k.name}
-                </option>
-              ))}
-            </Select>
-          )}
-          <Button size="sm" variant="outline" onClick={() => setShowAvailabilityModal(true)}>
-            <AlertTriangle className="h-4 w-4 text-amber-600" /> Ingredient / Item Availability
-          </Button>
-          <Button size="sm" variant="outline" onClick={() => setShowWasteModal(true)}>
-            <Trash2 className="h-4 w-4 text-red-500" /> Food Prep &amp; Waste
-          </Button>
-          <Button
-            size="sm"
-            variant={soundEnabled ? "primary" : "outline"}
-            onClick={() => {
-              setSoundEnabled(!soundEnabled);
-              if (!soundEnabled) playOrderAlertChime();
-            }}
-          >
-            {soundEnabled ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-            {soundEnabled ? "Sound Alerts ON" : "Muted"}
-          </Button>
         </div>
-      </div>
-
-      <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant={kdsView === "orders" ? "secondary" : "outline"} onClick={() => setKdsView("orders")}>
-          Live Order Board ({orders.length})
-        </Button>
-        <Button size="sm" variant={kdsView === "grouped" ? "secondary" : "outline"} onClick={() => setKdsView("grouped")}>
-          Item-Grouped KDS View
-        </Button>
-        <Button size="sm" variant={kdsView === "production" ? "secondary" : "outline"} onClick={() => setKdsView("production")}>
-          Production Planning, Recipes &amp; Batches
-        </Button>
-        <Button size="sm" variant={kdsView === "printer_recovery" ? "secondary" : "outline"} onClick={() => setKdsView("printer_recovery")}>
-          <Printer className="h-3.5 w-3.5 mr-1 inline" /> Auto Printer &amp; Recovery
-        </Button>
       </div>
 
       {kdsView === "printer_recovery" ? (

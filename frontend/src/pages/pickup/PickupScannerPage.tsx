@@ -524,14 +524,14 @@ export const PickupScannerPage: React.FC = () => {
               : "Offline — Cached Ready Board (Live Server Needed for Handover)"}
           </Badge>
         )}
-        <div className="flex flex-wrap gap-2">
+        <div className="cb-ops-controls">
           <Select
             value={activeCanteenId}
             onChange={(e) => {
               setCanteenId(e.target.value);
               setCounterId("");
             }}
-            className="w-44 bg-slate-800 border-slate-700 text-white"
+            className="h-9 w-44 py-0 text-xs rounded-lg bg-slate-800 border-slate-700 text-white"
           >
             {canteens.map((c) => (
               <option key={c.id} value={c.id}>
@@ -543,7 +543,7 @@ export const PickupScannerPage: React.FC = () => {
             value={effectiveCounterId}
             disabled={Boolean(lockedCounterId)}
             onChange={(e) => setCounterId(e.target.value)}
-            className="w-48 bg-slate-800 border-slate-700 text-white"
+            className="h-9 w-48 py-0 text-xs rounded-lg bg-slate-800 border-slate-700 text-white"
           >
             {!lockedCounterId && <option value="">Any Counter (Manager)</option>}
             {canteenDetail?.counters?.map((cnt) => (
@@ -617,7 +617,7 @@ export const PickupScannerPage: React.FC = () => {
           )}
 
           <form onSubmit={handleManualSubmit} className="space-y-3 border-t border-slate-100 pt-3">
-            <div className="flex flex-wrap gap-1.5">
+            <div className="cb-tab-rail pb-0">
               {[
                 { k: "auto", l: "USB QR / Auto" },
                 { k: "qr", l: "Pickup QR" },
@@ -629,8 +629,8 @@ export const PickupScannerPage: React.FC = () => {
                   key={m.k}
                   type="button"
                   onClick={() => setVerifyMode(m.k as any)}
-                  className={`flex-1 rounded-lg py-1.5 px-2 text-xs font-bold ${
-                    verifyMode === m.k ? "bg-[#380106] text-white" : "bg-slate-100 text-slate-600"
+                  className={`h-8 flex-1 shrink-0 whitespace-nowrap rounded-lg px-2.5 text-xs font-bold leading-none transition ${
+                    verifyMode === m.k ? "bg-[#380106] text-white" : "bg-slate-100 text-slate-600 hover:bg-slate-200/80"
                   }`}
                 >
                   {m.l}

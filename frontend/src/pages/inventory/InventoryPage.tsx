@@ -430,12 +430,12 @@ export const InventoryPage: React.FC = () => {
   return (
     <div className="space-y-6">
       {/* Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-[#380106] p-5 text-white">
-        <div className="flex items-center gap-3">
+      <div className="cb-ops-bar">
+        <div className="flex items-center gap-3 min-w-0">
           <BrandLogo size="md" variant="dark" />
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl font-extrabold">Inventory Manager Portal</h1>
+              <h1 className="text-lg sm:text-xl font-extrabold tracking-tight">Inventory Manager Portal</h1>
               <RealtimeStatusBadge status={invSyncStatus} lastSyncedAt={invLastSyncedAt} darkSurface />
             </div>
             <p className="text-xs text-[#fdedce]/80">
@@ -443,12 +443,12 @@ export const InventoryPage: React.FC = () => {
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="cb-ops-controls">
           <Select
             value={activeId}
             disabled={!isSuperOrCollegeAdmin && Boolean(user?.assigned_canteen_id)}
             onChange={(e) => setCanteenId(e.target.value)}
-            className="w-52 bg-slate-800 border-slate-700 text-white"
+            className="h-8 w-48 py-0 text-xs rounded-lg bg-slate-800 border-slate-700 text-white"
           >
             {canteens.map((c) => (
               <option key={c.id} value={c.id}>
@@ -476,37 +476,39 @@ export const InventoryPage: React.FC = () => {
       </div>
 
       {/* Section Filter Pills */}
-      <div className="flex flex-wrap gap-2">
-        {(
-          [
-            { k: "all", l: "All Modules" },
-            { k: "items", l: `All Inventory Items (${dashboard?.total_inventory_items ?? 0})` },
-            { k: "menu", l: `Customer Menu (${menuItems.length})` },
-            { k: "stock", l: "Stock Ops, Loss & Transfers" },
-            { k: "waste", l: "Food Waste & Prep" },
-            {
-              k: "pricing",
-              l: `Price Management${
-                (dashboard?.pending_price_requests_count || 0) > 0
-                  ? ` (${dashboard.pending_price_requests_count} Pending)`
-                  : ""
-              }`,
-            },
-            { k: "suppliers", l: `Suppliers & POs (${pos.length})` },
-            { k: "traceability_reorder", l: "Traceability, Recalls & Reordering" },
-            { k: "recipes", l: "Dish Recipes" },
-            { k: "audit", l: `Audit & Reports (${auditLogs.length})` },
-          ] as const
-        ).map((t) => (
-          <Button
-            key={t.k}
-            size="sm"
-            variant={section === t.k ? "secondary" : "outline"}
-            onClick={() => setSection(t.k)}
-          >
-            {t.l}
-          </Button>
-        ))}
+      <div className="rounded-2xl border border-slate-200/80 bg-white px-3 py-2 shadow-sm">
+        <div className="cb-tab-rail pb-0">
+          {(
+            [
+              { k: "all", l: "All Modules" },
+              { k: "items", l: `All Inventory Items (${dashboard?.total_inventory_items ?? 0})` },
+              { k: "menu", l: `Customer Menu (${menuItems.length})` },
+              { k: "stock", l: "Stock Ops, Loss & Transfers" },
+              { k: "waste", l: "Food Waste & Prep" },
+              {
+                k: "pricing",
+                l: `Price Management${
+                  (dashboard?.pending_price_requests_count || 0) > 0
+                    ? ` (${dashboard.pending_price_requests_count} Pending)`
+                    : ""
+                }`,
+              },
+              { k: "suppliers", l: `Suppliers & POs (${pos.length})` },
+              { k: "traceability_reorder", l: "Traceability, Recalls & Reordering" },
+              { k: "recipes", l: "Dish Recipes" },
+              { k: "audit", l: `Audit & Reports (${auditLogs.length})` },
+            ] as const
+          ).map((t) => (
+            <Button
+              key={t.k}
+              size="sm"
+              variant={section === t.k ? "secondary" : "ghost"}
+              onClick={() => setSection(t.k)}
+            >
+              {t.l}
+            </Button>
+          ))}
+        </div>
       </div>
 
       {/* 3.1 Inventory Manager Dashboard KPIs (Real DB Records Only) */}

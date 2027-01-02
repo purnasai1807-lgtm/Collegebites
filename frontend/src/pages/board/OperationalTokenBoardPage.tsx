@@ -439,12 +439,12 @@ export const OperationalTokenBoardPage: React.FC = () => {
 
   return (
     <div className="mx-auto max-w-[1520px] px-4 py-5 space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#380106] p-4 text-white">
-        <div className="flex items-center gap-3">
+      <div className="cb-ops-bar">
+        <div className="flex items-center gap-3 min-w-0">
           <BrandLogo size="md" variant="dark" />
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl font-extrabold">Live Token Board — Order Management</h1>
+              <h1 className="text-lg sm:text-xl font-extrabold tracking-tight">Live Token Board — Order Management</h1>
               <RealtimeStatusBadge
                 status={syncStatus}
                 lastSyncedAt={effectiveOpSyncedAt}
@@ -458,7 +458,7 @@ export const OperationalTokenBoardPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="cb-ops-controls">
           <Select
             value={activeScope}
             disabled={!isCollegeWide && Boolean(user?.assigned_canteen_id)}
@@ -466,7 +466,7 @@ export const OperationalTokenBoardPage: React.FC = () => {
               setSelectedId(e.target.value);
               setCounterFilter("");
             }}
-            className="w-52 bg-slate-900 border-slate-700 text-white"
+            className="h-9 w-48 py-0 text-xs rounded-lg bg-slate-900 border-slate-700 text-white"
           >
             {isCollegeWide && <option value="all">All Campus Canteens</option>}
             {canteens.map((c) => (
@@ -479,7 +479,7 @@ export const OperationalTokenBoardPage: React.FC = () => {
           <Select
             value={counterFilter}
             onChange={(e) => setCounterFilter(e.target.value)}
-            className="w-44 bg-slate-900 border-slate-700 text-white"
+            className="h-9 w-40 py-0 text-xs rounded-lg bg-slate-900 border-slate-700 text-white"
           >
             <option value="">All Counters</option>
             {counterNames.map((n) => (

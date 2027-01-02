@@ -193,11 +193,11 @@ export const FoodSafetyPage: React.FC = () => {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#380106] p-4 text-white">
-        <div className="flex items-center gap-3">
-          <ShieldCheck className="h-6 w-6 text-emerald-300" />
-          <div>
-            <h1 className="text-xl font-extrabold">Food Safety &amp; Hygiene Compliance</h1>
+      <div className="cb-ops-bar">
+        <div className="flex items-center gap-3 min-w-0">
+          <ShieldCheck className="h-6 w-6 shrink-0 text-emerald-300" />
+          <div className="min-w-0">
+            <h1 className="text-lg sm:text-xl font-extrabold tracking-tight">Food Safety &amp; Hygiene Compliance</h1>
             <p className="text-xs text-[#fdedce]/80">
               Daily hygiene checklists, equipment temperature thresholds, expiry disposal, recurring sanitation &amp; incident audit
             </p>
@@ -207,7 +207,7 @@ export const FoodSafetyPage: React.FC = () => {
           value={activeId}
           disabled={!isCollegeWide && Boolean(user?.assigned_canteen_id)}
           onChange={(e) => setCanteenId(e.target.value)}
-          className="w-56 bg-slate-800 border-slate-700 text-white"
+          className="h-9 w-full sm:w-56 shrink-0 py-0 text-xs rounded-lg bg-slate-800 border-slate-700 text-white"
         >
           {canteens.map((c) => (
             <option key={c.id} value={c.id}>
@@ -217,21 +217,23 @@ export const FoodSafetyPage: React.FC = () => {
         </Select>
       </div>
 
-      <div className="flex flex-wrap gap-2">
-        {(
-          [
-            { k: "dashboard", l: "Compliance Dashboard" },
-            { k: "inspections", l: "Daily Hygiene Inspections" },
-            { k: "temperature", l: "Equipment Temperatures" },
-            { k: "expiry", l: "Expiry Monitoring" },
-            { k: "cleaning", l: "Cleaning Schedules" },
-            { k: "incidents", l: "Safety Incidents" },
-          ] as const
-        ).map((t) => (
-          <Button key={t.k} size="sm" variant={tab === t.k ? "secondary" : "outline"} onClick={() => setTab(t.k)}>
-            {t.l}
-          </Button>
-        ))}
+      <div className="rounded-2xl border border-slate-200/80 bg-white px-3 py-2 shadow-sm">
+        <div className="cb-tab-rail pb-0">
+          {(
+            [
+              { k: "dashboard", l: "Compliance Dashboard" },
+              { k: "inspections", l: "Daily Hygiene Inspections" },
+              { k: "temperature", l: "Equipment Temperatures" },
+              { k: "expiry", l: "Expiry Monitoring" },
+              { k: "cleaning", l: "Cleaning Schedules" },
+              { k: "incidents", l: "Safety Incidents" },
+            ] as const
+          ).map((t) => (
+            <Button key={t.k} size="sm" variant={tab === t.k ? "secondary" : "ghost"} onClick={() => setTab(t.k)}>
+              {t.l}
+            </Button>
+          ))}
+        </div>
       </div>
 
       {tab === "dashboard" && (

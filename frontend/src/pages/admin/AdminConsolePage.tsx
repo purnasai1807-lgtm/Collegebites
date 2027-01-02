@@ -225,22 +225,22 @@ export const AdminConsolePage: React.FC = () => {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-6 space-y-6">
-      <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[#380106] p-4 text-white">
-        <div className="flex items-center gap-3">
+      <div className="no-print cb-ops-bar">
+        <div className="flex items-center gap-3 min-w-0">
           <BrandLogo size="md" variant="dark" />
-          <div>
+          <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl font-extrabold">CollegeBites Operations &amp; Admin Console</h1>
+              <h1 className="text-lg sm:text-xl font-extrabold tracking-tight">CollegeBites Operations &amp; Admin Console</h1>
               <RealtimeStatusBadge status={adminSyncStatus} lastSyncedAt={adminLastSyncedAt} darkSurface />
             </div>
-            <p className="text-xs text-[#fdedce]/80">{college?.college_name} • Real-time database analytics &amp; controls</p>
+            <p className="text-xs text-[#fdedce]/80 truncate">{college?.college_name} • Real-time database analytics &amp; controls</p>
           </div>
         </div>
         <Select
           value={activeCanteenId}
           disabled={!isCollegeAdmin && Boolean(user?.assigned_canteen_id)}
           onChange={(e) => setCanteenId(e.target.value)}
-          className="w-56 bg-slate-800 border-slate-700 text-white"
+          className="h-9 w-full sm:w-56 shrink-0 bg-slate-800 border-slate-700 text-white text-xs"
         >
           {canteens.map((c) => (
             <option key={c.id} value={c.id}>
@@ -250,39 +250,41 @@ export const AdminConsolePage: React.FC = () => {
         </Select>
       </div>
 
-      <div className="no-print flex flex-wrap gap-2">
-        {[
-          { k: "analytics", l: "Business Analytics & Insights" },
-          { k: "control_center", l: "Control Center" },
-          { k: "ai_forecast_assistant", l: "AI Forecasting & Assistant" },
-          { k: "orders", l: "Orders & Users" },
-          { k: "printers", l: "Kitchen Printers" },
-          { k: "meal_events_invoices", l: "Meal Plans, Events & Invoices" },
-          { k: "locations", l: "Locations, Counters & Hours" },
-          { k: "menu", l: "Menus & CSV" },
-          { k: "qr", l: "Location QR Codes" },
-          ...(isCollegeAdmin ? [{ k: "website_qr", l: "Website QR Generator" }] : []),
-          { k: "queue", l: "Queue, Crowd & Slots" },
-          { k: "staff", l: "Staff, Attendance & Tasks" },
-          { k: "promotions", l: "Banners & Announcements" },
-          { k: "support", l: "Support Tickets" },
-          { k: "reconciliation", l: "Reconciliation" },
-          { k: "stock_protection", l: "Payment & Stock Monitor" },
-          { k: "custom_qr", l: "Custom UPI QR" },
-          { k: "security", l: "Security & Fraud" },
-          ...(isCollegeAdmin ? [{ k: "backup", l: "Backups & DR" }] : []),
-          { k: "network", l: offlinePendingCount > 0 ? `Network & Sync (${offlinePendingCount})` : "Network & Sync" },
-          ...(isCollegeAdmin ? [{ k: "system", l: "Settings & Audits" }] : []),
-        ].map((item) => (
-          <Button
-            key={item.k}
-            size="sm"
-            variant={tab === item.k ? "secondary" : "outline"}
-            onClick={() => setTab(item.k as any)}
-          >
-            {item.l}
-          </Button>
-        ))}
+      <div className="no-print rounded-2xl border border-slate-200/80 bg-white px-3 py-2 shadow-sm">
+        <div className="cb-tab-rail">
+          {[
+            { k: "analytics", l: "Business Analytics & Insights" },
+            { k: "control_center", l: "Control Center" },
+            { k: "ai_forecast_assistant", l: "AI Forecasting & Assistant" },
+            { k: "orders", l: "Orders & Users" },
+            { k: "printers", l: "Kitchen Printers" },
+            { k: "meal_events_invoices", l: "Meal Plans, Events & Invoices" },
+            { k: "locations", l: "Locations, Counters & Hours" },
+            { k: "menu", l: "Menus & CSV" },
+            { k: "qr", l: "Location QR Codes" },
+            ...(isCollegeAdmin ? [{ k: "website_qr", l: "Website QR Generator" }] : []),
+            { k: "queue", l: "Queue, Crowd & Slots" },
+            { k: "staff", l: "Staff, Attendance & Tasks" },
+            { k: "promotions", l: "Banners & Announcements" },
+            { k: "support", l: "Support Tickets" },
+            { k: "reconciliation", l: "Reconciliation" },
+            { k: "stock_protection", l: "Payment & Stock Monitor" },
+            { k: "custom_qr", l: "Custom UPI QR" },
+            { k: "security", l: "Security & Fraud" },
+            ...(isCollegeAdmin ? [{ k: "backup", l: "Backups & DR" }] : []),
+            { k: "network", l: offlinePendingCount > 0 ? `Network & Sync (${offlinePendingCount})` : "Network & Sync" },
+            ...(isCollegeAdmin ? [{ k: "system", l: "Settings & Audits" }] : []),
+          ].map((item) => (
+            <Button
+              key={item.k}
+              size="sm"
+              variant={tab === item.k ? "secondary" : "ghost"}
+              onClick={() => setTab(item.k as any)}
+            >
+              {item.l}
+            </Button>
+          ))}
+        </div>
       </div>
 
       {tab === "control_center" && (

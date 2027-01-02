@@ -255,7 +255,7 @@ export const CommandCenterPage: React.FC = () => {
             aria-label="Filter Command Center by counter"
             value={selectedCanteenId}
             onChange={(e) => setSelectedCanteenId(e.target.value)}
-            className="w-52"
+            className="h-8 w-52 text-xs py-0"
           >
             <option value="">Both Cafeteria Counters</option>
             {counters.map((c: any) => (
@@ -271,28 +271,30 @@ export const CommandCenterPage: React.FC = () => {
       </div>
 
       {/* Navigation Tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-3">
-        {[
-          { id: "overview", label: "Live Overview & Health", icon: Activity },
-          { id: "campus_ops", label: "Queue, Tray, Timetables & Seating", icon: ClipboardCheck },
-          { id: "ai_rca", label: "NL Command, RCA, Prevention & Staff", icon: Bot },
-          { id: "map_sim", label: "Cafeteria Map & What-If Simulation", icon: MapPin },
-          { id: "reports_gov", label: "Reports, Automation & Governance", icon: Workflow },
-        ].map((t) => {
-          const Icon = t.icon;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setTab(t.id as TabId)}
-              className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition ${
-                tab === t.id ? "bg-[#76010d] text-white shadow-sm" : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
-              }`}
-            >
-              <Icon className="h-3.5 w-3.5" /> {t.label}
-            </button>
-          );
-        })}
+      <div className="rounded-2xl border border-slate-200/80 bg-white px-3 py-2 shadow-sm">
+        <div className="cb-tab-rail pb-0">
+          {[
+            { id: "overview", label: "Live Overview & Health", icon: Activity },
+            { id: "campus_ops", label: "Queue, Tray, Timetables & Seating", icon: ClipboardCheck },
+            { id: "ai_rca", label: "NL Command, RCA, Prevention & Staff", icon: Bot },
+            { id: "map_sim", label: "Cafeteria Map & What-If Simulation", icon: MapPin },
+            { id: "reports_gov", label: "Reports, Automation & Governance", icon: Workflow },
+          ].map((t) => {
+            const Icon = t.icon;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTab(t.id as TabId)}
+                className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-bold leading-none transition ${
+                  tab === t.id ? "bg-[#76010d] text-white shadow-sm" : "bg-white border border-slate-200 text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" /> {t.label}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* TAB 1: UNIFIED OPERATIONAL INTELLIGENCE */}

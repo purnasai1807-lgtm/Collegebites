@@ -39,22 +39,22 @@ export const StaffPortalPage: React.FC = () => {
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 space-y-6">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl bg-[#380106] p-5 text-white">
-        <div className="flex items-center gap-3">
+      <div className="cb-ops-bar">
+        <div className="flex items-center gap-3 min-w-0">
           <BrandLogo size="md" variant="dark" />
-          <div>
-            <h1 className="text-xl font-extrabold">Staff Self-Service Workspace</h1>
-            <p className="text-xs text-[#fdedce]/80">
+          <div className="min-w-0">
+            <h1 className="text-lg sm:text-xl font-extrabold tracking-tight">Staff Self-Service Workspace</h1>
+            <p className="text-xs text-[#fdedce]/80 truncate">
               {profile?.full_name || user?.full_name} • {profile?.employee_code || "STAFF"} • {profile?.designation || (user?.roles || []).join(", ")}
             </p>
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="cb-ops-controls">
           {!user?.assigned_canteen_id && canteens.length > 0 && (
             <Select
               value={effectiveCanteenId}
               onChange={(e) => setSelectedCanteen(e.target.value)}
-              className="w-48 bg-slate-800 border-slate-700 text-white"
+              className="h-8 w-44 py-0 text-xs rounded-lg bg-slate-800 border-slate-700 text-white"
             >
               {canteens.map((c) => (
                 <option key={c.id} value={c.id}>
@@ -74,7 +74,7 @@ export const StaffPortalPage: React.FC = () => {
                 pushToast(getApiError(err), "error");
               }
             }}
-            className="w-40 bg-slate-800 border-slate-700 text-white"
+            className="h-8 w-36 py-0 text-xs rounded-lg bg-slate-800 border-slate-700 text-white"
             aria-label="Availability Status"
           >
             <option value="available">Available</option>
