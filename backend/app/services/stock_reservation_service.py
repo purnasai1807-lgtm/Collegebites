@@ -1951,6 +1951,202 @@ def submit_user_refund_request(
     return refund
 
 
+def self_cancel_and_auto_refund_order(
+    db: Session,
+    *,
+    order_id: UUID,
+    user_id: UUID,
+    method: str,
+    reason: str = "Customer double-verified auto-refund before preparation",
+) -> RefundTransaction:
+    """Automatically cancel a pre-preparation paid order and immediately refund to Wallet or Original Payment Method.
+
+    SECURITY: Caller MUST verify double confirmation (checkbox + 'REFUND' text + account password).
+    Strictly restricted to pre-preparation orders (`PAYMENT_CONFIRMED`, `PLACED`, `ACCEPTED`).
+    Revokes pickup token and QR code atomically so refunded food can never be collected.
+    """
+    from app.models.order import OrderCancellation, PickupSlot, SlotReservation
+    from app.models.payment import OrderQRCode, PickupToken
+
+    clean_method = (method or "wallet").strip().lower()
+    if clean_method not in ("wallet", "razorpay"):
+        raise HTTPException(status_code=400, detail="Refund method must be 'wallet' or 'razorpay'")
+
+    order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
+    if order is None:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if order.is_guest or order.customer_id != user_id:
+        raise HTTPException(status_code=403, detail="You can only refund your own orders")
+    if order.payment_status not in ("CONFIRMED", "PAID"):
+        raise HTTPException(status_code=409, detail="Only confirmed paid orders are eligible for automatic refund")
+    if order.status not in ("PAYMENT_CONFIRMED", "PLACED", "ACCEPTED"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Order is already {order.status}; automatic self-refund is only available before preparation starts. Use Request Refund for admin review.",
+        )
+
+    existing = db.scalar(
+        select(RefundTransaction).where(
+            RefundTransaction.order_id == order.id,
+            RefundTransaction.status.in_(("REFUND_PENDING", "REFUND_PROCESSING", "REFUNDED", "REFUND_FAILED")),
+        )
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"A refund ({existing.refund_reference}) already exists for this order ({existing.status}).",
+        )
+
+    now = _utcnow()
+    prev_status = order.status
+    order.status = "CANCELLED"
+    db.add(
+        OrderStatusHistory(
+            order_id=order.id,
+            from_status=prev_status,
+            to_status="CANCELLED",
+            changed_by_user_id=user_id,
+            reason=f"Customer double-verified auto-refund ({clean_method}): {reason[:160]}",
+        )
+    )
+
+    # Revoke active pickup token and QR code so refunded order can NEVER be picked up
+    tok = db.scalar(select(PickupToken).where(PickupToken.order_id == order.id))
+    if tok and tok.status == "ACTIVE":
+        tok.status = "REVOKED"
+    qr = db.scalar(select(OrderQRCode).where(OrderQRCode.order_id == order.id))
+    if qr and qr.revoked_at is None:
+        qr.revoked_at = now
+        qr.revocation_reason = "Customer auto-refund before preparation"
+
+    resv = db.scalar(select(SlotReservation).where(SlotReservation.order_id == order.id))
+    if resv and resv.status == "reserved":
+        resv.status = "released"
+        slot = db.scalar(select(PickupSlot).where(PickupSlot.id == resv.pickup_slot_id).with_for_update())
+        if slot and slot.reserved_count > 0:
+            slot.reserved_count -= 1
+
+    if db.scalar(select(OrderCancellation.id).where(OrderCancellation.order_id == order.id)) is None:
+        db.add(
+            OrderCancellation(
+                order_id=order.id,
+                cancellation_type="cancelled",
+                reason=reason[:255],
+                cancelled_by_user_id=user_id,
+                payment_retained=False,
+                finance_note=f"Double-verified customer auto-refund via {clean_method}",
+            )
+        )
+
+    payment = db.scalar(
+        select(Payment).where(Payment.order_id == order.id).order_by(Payment.created_at.desc())
+    )
+    reservation = db.scalar(select(StockReservation).where(StockReservation.order_id == order.id))
+    order_total = Decimal(str(order.total_amount)).quantize(Decimal("0.01"))
+    split_wallet_applied = Decimal(str(getattr(order, "wallet_amount_applied", Decimal("0.00")) or "0.00")).quantize(
+        Decimal("0.01")
+    )
+
+    # Split payment refunded to Razorpay: return wallet portion to wallet and remainder to Razorpay
+    refund_amount = order_total
+    if clean_method == "razorpay" and split_wallet_applied > Decimal("0.00") and split_wallet_applied < order_total:
+        from app.services.wallet_service import credit_wallet
+
+        credit_wallet(
+            db,
+            user_id=user_id,
+            amount=split_wallet_applied,
+            entry_type="refund",
+            reference=f"split_cancel_wallet_restore:{order.id}",
+            order_id=order.id,
+            payment_id=payment.id if payment else None,
+            description=f"Wallet portion restored for auto-refunded order {order.order_number}",
+        )
+        refund_amount = (order_total - split_wallet_applied).quantize(Decimal("0.01"))
+
+    refund = RefundTransaction(
+        refund_reference=_new_refund_reference(),
+        idempotency_key=f"self_cancel_refund:{order.id}",
+        order_id=order.id,
+        user_id=user_id,
+        payment_id=payment.id if payment else None,
+        reservation_id=reservation.id if reservation else None,
+        canteen_id=order.canteen_id,
+        provider=clean_method,
+        refund_method=clean_method,
+        original_provider_payment_id=(payment.provider_payment_id if payment else None),
+        amount=refund_amount,
+        currency="INR",
+        reason=reason[:255],
+        status="REFUND_PENDING",
+        is_partial=refund_amount < order_total,
+        retry_count=0,
+        max_retries=max(1, int(settings.REFUND_MAX_RETRIES)),
+        initiated_at=now,
+        initiated_by_user_id=user_id,
+    )
+    db.add(refund)
+    db.flush()
+
+    record_order_payment_event(
+        db,
+        order_id=order.id,
+        canteen_id=order.canteen_id,
+        payment_id=payment.id if payment else None,
+        reservation_id=reservation.id if reservation else None,
+        refund_id=refund.id,
+        event_type="CUSTOMER_DOUBLE_VERIFIED_AUTO_REFUND",
+        source="customer_wallet_portal",
+        status_before=prev_status,
+        status_after="CANCELLED",
+        details={"method": clean_method, "amount": str(refund_amount), "order_total": str(order_total)},
+    )
+
+    if clean_method == "wallet":
+        refund = process_wallet_refund_for_tx(
+            db,
+            order=order,
+            payment=payment,
+            reservation=reservation,
+            refund=refund,
+            source="customer_double_verified_wallet",
+            actor_user_id=user_id,
+        )
+    else:
+        if not refund.original_provider_payment_id:
+            refund.status = "REFUND_FAILED"
+            refund.failure_reason = "No original Razorpay payment ID available for automatic refund"
+            _create_refund_failure_alert(db, order=order, refund=refund, error_message=refund.failure_reason)
+        else:
+            refund = _attempt_gateway_refund(
+                db,
+                order=order,
+                payment=payment,
+                reservation=reservation,
+                refund=refund,
+                source="customer_double_verified_razorpay",
+                actor_user_id=user_id,
+            )
+
+    record_audit_log(
+        db,
+        action="refund.customer_auto_executed",
+        entity_type="refund_transaction",
+        entity_id=str(refund.id),
+        actor_user_id=user_id,
+        details={
+            "order_number": order.order_number,
+            "method": clean_method,
+            "amount": str(refund_amount),
+            "status": refund.status,
+        },
+    )
+    _notify_customer_refund(db, order=order, refund=refund)
+    db.commit()
+    db.refresh(refund)
+    return refund
+
+
 def approve_pending_refund(
     db: Session,
     *,

@@ -5,7 +5,7 @@ import { ArrowDownLeft, ArrowUpRight, RotateCcw, ShieldCheck, Wallet as WalletIc
 import { api, getApiError } from "../../api/client";
 import { useAppStore } from "../../store/useAppStore";
 import { openRazorpayCustomCheckout } from "../../utils/razorpay";
-import { Badge, Button, Card, Input, useToast } from "../../components/ui/Primitives";
+import { Badge, Button, Card, Input, Modal, useToast } from "../../components/ui/Primitives";
 
 interface WalletData {
   id: string;
@@ -29,6 +29,29 @@ interface WalletTx {
   created_at: string;
 }
 
+interface RefundableSources {
+  wallet_balance: string;
+  topups: Array<{
+    id: string;
+    amount: string;
+    razorpay_order_id: string;
+    razorpay_payment_id?: string | null;
+    status: string;
+    created_at?: string | null;
+    can_auto_refund: boolean;
+    ineligible_reason?: string | null;
+  }>;
+  orders: Array<{
+    id: string;
+    order_number: string;
+    status: string;
+    payment_method: string;
+    total_amount: string;
+    wallet_amount_applied: string;
+    created_at?: string | null;
+  }>;
+}
+
 const PRESET_AMOUNTS = ["50", "100", "200", "500"];
 
 export const WalletPage: React.FC = () => {
@@ -37,6 +60,18 @@ export const WalletPage: React.FC = () => {
   const qc = useQueryClient();
   const [amountInput, setAmountInput] = useState("100");
   const [busy, setBusy] = useState(false);
+
+  // Double-verified instant auto-refund modal state
+  const [autoRefundTarget, setAutoRefundTarget] = useState<
+    | { kind: "topup"; id: string; label: string; amount: string }
+    | { kind: "order"; id: string; label: string; amount: string }
+    | null
+  >(null);
+  const [refundMethod, setRefundMethod] = useState<"wallet" | "razorpay">("razorpay");
+  const [confirmChecked, setConfirmChecked] = useState(false);
+  const [confirmText, setConfirmText] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [refundStep, setRefundStep] = useState<1 | 2>(1);
 
   const { data: wallet, isLoading: walletLoading } = useQuery<WalletData>({
     queryKey: ["wallet", user?.id],
@@ -50,9 +85,71 @@ export const WalletPage: React.FC = () => {
     queryFn: async () => (await api.get("/wallet/transactions?limit=100")).data,
   });
 
+  const { data: refundable, refetch: refetchRefundable } = useQuery<RefundableSources>({
+    queryKey: ["wallet-refundable-sources", user?.id],
+    enabled: Boolean(user?.id),
+    queryFn: async () => (await api.get("/wallet/refundable-sources")).data,
+  });
+
   const refreshWallet = () => {
     qc.invalidateQueries({ queryKey: ["wallet"] });
     qc.invalidateQueries({ queryKey: ["wallet-transactions"] });
+    qc.invalidateQueries({ queryKey: ["my-orders"] });
+    qc.invalidateQueries({ queryKey: ["my-refunds"] });
+    void refetchRefundable();
+  };
+
+  const openAutoRefundModal = (
+    target: { kind: "topup"; id: string; label: string; amount: string } | { kind: "order"; id: string; label: string; amount: string }
+  ) => {
+    setAutoRefundTarget(target);
+    setRefundMethod(target.kind === "topup" ? "razorpay" : "wallet");
+    setConfirmChecked(false);
+    setConfirmText("");
+    setConfirmPassword("");
+    setRefundStep(1);
+  };
+
+  const executeDoubleVerifiedAutoRefund = async () => {
+    if (!autoRefundTarget) return;
+    if (!confirmChecked || confirmText.trim().toUpperCase() !== "REFUND" || !confirmPassword) {
+      pushToast("Complete all double-verification checks before confirming.", "error");
+      return;
+    }
+    setBusy(true);
+    try {
+      if (autoRefundTarget.kind === "topup") {
+        const res = await api.post(`/wallet/topups/${autoRefundTarget.id}/refund`, {
+          confirm_checked: confirmChecked,
+          confirmation_text: confirmText.trim(),
+          password: confirmPassword,
+        });
+        pushToast(res.data?.message || `₹${autoRefundTarget.amount} refund initiated.`, "success");
+      } else {
+        const res = await api.post("/refunds/self-cancel-refund", {
+          order_id: autoRefundTarget.id,
+          method: refundMethod,
+          confirm_checked: confirmChecked,
+          confirmation_text: confirmText.trim(),
+          password: confirmPassword,
+          reason: "Customer double-verified auto-refund from Wallet",
+        });
+        pushToast(
+          res.data?.status === "REFUNDED"
+            ? refundMethod === "wallet"
+              ? `₹${res.data?.amount} credited instantly to your CollegeBites Wallet!`
+              : `₹${res.data?.amount} refunded directly to your original payment method!`
+            : `Refund status: ${res.data?.status}. Track it in My Refunds.`,
+          "success"
+        );
+      }
+      setAutoRefundTarget(null);
+      refreshWallet();
+    } catch (err) {
+      pushToast(getApiError(err, "Automatic refund failed"), "error");
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleTopup = async () => {
@@ -164,16 +261,110 @@ export const WalletPage: React.FC = () => {
         </p>
       </Card>
 
-      <Card className="p-4 flex flex-wrap items-center justify-between gap-3 border-[#76010d]/20 bg-[#fdf8f0]">
-        <div className="text-xs text-slate-700">
-          <div className="font-extrabold text-[#380106]">Need a refund for a paid order?</div>
-          <div>Submit a refund request and choose CollegeBites Wallet or Original Payment Method.</div>
+      <Card className="p-5 space-y-4 border-[#76010d]/25 bg-[#fdf8f0]">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="font-extrabold text-[#380106] flex items-center gap-2">
+              <RotateCcw className="h-4 w-4 text-[#76010d]" />
+              Instant Auto-Refund (Double Verified)
+            </h2>
+            <p className="text-xs text-slate-600 mt-0.5">
+              Refund unspent Razorpay wallet top-ups back to your original payment method, or cancel &amp; auto-refund eligible pre-preparation orders instantly after 2-step verification + password check.
+            </p>
+          </div>
+          <Link to="/orders?tab=refunds">
+            <Button size="sm" variant="outline">
+              <RotateCcw className="h-3.5 w-3.5" /> My Refunds History
+            </Button>
+          </Link>
         </div>
-        <Link to="/orders?tab=refunds">
-          <Button size="sm" variant="outline">
-            <RotateCcw className="h-3.5 w-3.5" /> My Refunds
-          </Button>
-        </Link>
+
+        <div className="grid gap-3 md:grid-cols-2">
+          {/* Unspent Razorpay Top-ups */}
+          <div className="rounded-xl border border-[#76010d]/15 bg-white p-3.5 space-y-2.5">
+            <div className="text-xs font-extrabold text-slate-900">
+              Unspent Razorpay Wallet Top-Ups ({refundable?.topups?.length ?? 0})
+            </div>
+            {(refundable?.topups || []).length === 0 ? (
+              <div className="text-[11px] text-slate-500">No confirmed Razorpay top-ups found.</div>
+            ) : (
+              <div className="space-y-2">
+                {(refundable?.topups || []).map((t) => (
+                  <div key={t.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 p-2.5 text-xs">
+                    <div>
+                      <div className="font-extrabold text-slate-900">₹{t.amount}</div>
+                      <div className="font-mono text-[10px] text-slate-500">{t.razorpay_order_id}</div>
+                      {t.ineligible_reason && (
+                        <div className="text-[10px] text-amber-700 mt-0.5">{t.ineligible_reason}</div>
+                      )}
+                    </div>
+                    {t.can_auto_refund ? (
+                      <Button
+                        size="sm"
+                        variant="primary"
+                        disabled={busy}
+                        onClick={() =>
+                          openAutoRefundModal({
+                            kind: "topup",
+                            id: t.id,
+                            label: `Top-up ${t.razorpay_order_id}`,
+                            amount: t.amount,
+                          })
+                        }
+                      >
+                        Refund Now
+                      </Button>
+                    ) : (
+                      <Badge tone={t.status === "REFUNDED" ? "green" : "amber"}>{t.status}</Badge>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Pre-preparation Paid Orders */}
+          <div className="rounded-xl border border-[#76010d]/15 bg-white p-3.5 space-y-2.5">
+            <div className="text-xs font-extrabold text-slate-900">
+              Pre-Preparation Paid Orders ({refundable?.orders?.length ?? 0})
+            </div>
+            {(refundable?.orders || []).length === 0 ? (
+              <div className="text-[11px] text-slate-500">
+                No pre-preparation paid orders right now. Orders already preparing or completed can request review from Order Tracking.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {(refundable?.orders || []).map((o) => (
+                  <div key={o.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 p-2.5 text-xs">
+                    <div>
+                      <div className="font-extrabold text-slate-900">
+                        {o.order_number} • ₹{o.total_amount}
+                      </div>
+                      <div className="text-[10px] text-slate-500">
+                        Status: {o.status} • Paid via {o.payment_method}
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      disabled={busy}
+                      onClick={() =>
+                        openAutoRefundModal({
+                          kind: "order",
+                          id: o.id,
+                          label: `Order ${o.order_number}`,
+                          amount: o.total_amount,
+                        })
+                      }
+                    >
+                      Cancel &amp; Refund
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       </Card>
 
       <Card className="p-5 space-y-3">
@@ -233,6 +424,118 @@ export const WalletPage: React.FC = () => {
           </div>
         )}
       </Card>
+
+      <Modal
+        open={Boolean(autoRefundTarget)}
+        onClose={() => !busy && setAutoRefundTarget(null)}
+        title={`Double-Verified Auto-Refund • ${autoRefundTarget?.label || ""}`}
+      >
+        {autoRefundTarget && (
+          <div className="space-y-4 text-xs">
+            <div className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-amber-950">
+              <div className="font-extrabold">Step {refundStep} of 2 — Automatic Refund of ₹{autoRefundTarget.amount}</div>
+              <div className="mt-0.5 text-[11px]">
+                {autoRefundTarget.kind === "topup"
+                  ? "This unspent Razorpay top-up will be debited from your wallet and sent directly back to your original payment method via Razorpay."
+                  : "This order will be cancelled immediately, its pickup QR/token revoked, and the amount refunded automatically."}
+              </div>
+            </div>
+
+            {refundStep === 1 ? (
+              <>
+                {autoRefundTarget.kind === "order" ? (
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      onClick={() => setRefundMethod("wallet")}
+                      className={`rounded-xl border p-3 text-left transition ${
+                        refundMethod === "wallet"
+                          ? "border-[#76010d] bg-[#fdf8f0] ring-1 ring-[#76010d]"
+                          : "border-slate-200 bg-white"
+                      }`}
+                    >
+                      <div className="font-extrabold text-[#76010d]">CollegeBites Wallet</div>
+                      <div className="text-[11px] text-slate-600 mt-0.5">Instant credit for future orders.</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRefundMethod("razorpay")}
+                      className={`rounded-xl border p-3 text-left transition ${
+                        refundMethod === "razorpay"
+                          ? "border-[#76010d] bg-[#fdf8f0] ring-1 ring-[#76010d]"
+                          : "border-slate-200 bg-white"
+                      }`}
+                    >
+                      <div className="font-extrabold text-slate-900">Original Payment Method</div>
+                      <div className="text-[11px] text-slate-600 mt-0.5">Sent via Razorpay (bank timing applies).</div>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 text-[11px] text-slate-700">
+                    Destination: <strong>Original Payment Method (Razorpay)</strong> — bank processing time applies.
+                  </div>
+                )}
+                <div className="flex justify-end gap-2">
+                  <Button size="sm" variant="outline" onClick={() => setAutoRefundTarget(null)}>Cancel</Button>
+                  <Button size="sm" variant="primary" onClick={() => setRefundStep(2)}>
+                    Continue to Double Verification →
+                  </Button>
+                </div>
+              </>
+            ) : (
+              <div className="space-y-3">
+                <label className="flex items-start gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={confirmChecked}
+                    onChange={(e) => setConfirmChecked(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    I double-confirm that I want to automatically refund <strong>₹{autoRefundTarget.amount}</strong>
+                    {autoRefundTarget.kind === "order" ? " and permanently cancel this order & pickup token" : " back to my original payment method"}.
+                  </span>
+                </label>
+
+                <div>
+                  <label className="mb-1 block font-bold text-slate-700">
+                    Type <span className="font-mono text-[#76010d]">REFUND</span> to confirm
+                  </label>
+                  <Input
+                    value={confirmText}
+                    onChange={(e) => setConfirmText(e.target.value)}
+                    placeholder="Type REFUND"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block font-bold text-slate-700">Enter your account password</label>
+                  <Input
+                    type="password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Your CollegeBites password"
+                  />
+                </div>
+
+                <div className="flex justify-between gap-2 pt-1">
+                  <Button size="sm" variant="outline" disabled={busy} onClick={() => setRefundStep(1)}>
+                    ← Back
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={busy || !confirmChecked || confirmText.trim().toUpperCase() !== "REFUND" || !confirmPassword}
+                    onClick={() => void executeDoubleVerifiedAutoRefund()}
+                  >
+                    {busy ? "Sending Refund..." : `Confirm & Auto-Refund ₹${autoRefundTarget.amount}`}
+                  </Button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

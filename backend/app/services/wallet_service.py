@@ -126,8 +126,8 @@ def debit_wallet(
     amt = _q2(amount)
     if amt <= Decimal("0.00"):
         raise HTTPException(status_code=400, detail="Wallet debit amount must be positive")
-    if entry_type != "purchase":
-        raise HTTPException(status_code=400, detail="Wallet can only be debited for order purchases")
+    if entry_type not in ("purchase", "refund"):
+        raise HTTPException(status_code=400, detail="Wallet can only be debited for order purchases or source refunds")
 
     clean_ref = reference.strip()
     if not clean_ref:
@@ -362,3 +362,264 @@ def verify_razorpay_topup(
     db.refresh(wallet)
     db.refresh(topup)
     return wallet, topup
+
+
+def list_refundable_wallet_sources(db: Session, *, user_id: UUID) -> dict[str, Any]:
+    """Return user's unspent Razorpay wallet top-ups and pre-preparation paid orders eligible for instant auto-refund."""
+    from app.models.order import Order
+    from app.models.stock_reservation import RefundTransaction
+
+    wallet = get_or_create_wallet(db, user_id, for_update=False)
+    bal = _q2(wallet.balance)
+
+    topups = list(
+        db.scalars(
+            select(WalletTopup)
+            .where(
+                WalletTopup.user_id == user_id,
+                WalletTopup.status.in_(("CONFIRMED", "REFUND_PROCESSING", "REFUNDED")),
+            )
+            .order_by(WalletTopup.created_at.desc())
+            .limit(20)
+        ).all()
+    )
+    topup_rows = [
+        {
+            "id": str(t.id),
+            "amount": f"{_q2(t.amount):.2f}",
+            "currency": t.currency,
+            "razorpay_order_id": t.razorpay_order_id,
+            "razorpay_payment_id": t.razorpay_payment_id,
+            "status": t.status,
+            "created_at": t.created_at.isoformat() if t.created_at else None,
+            "can_auto_refund": bool(
+                t.status == "CONFIRMED"
+                and t.razorpay_payment_id
+                and bal >= _q2(t.amount)
+            ),
+            "ineligible_reason": (
+                None
+                if (t.status == "CONFIRMED" and t.razorpay_payment_id and bal >= _q2(t.amount))
+                else (
+                    "Refund already processed or in progress"
+                    if t.status != "CONFIRMED"
+                    else (
+                        "Missing Razorpay payment ID"
+                        if not t.razorpay_payment_id
+                        else f"Available wallet balance (₹{bal:.2f}) is below top-up amount (₹{_q2(t.amount):.2f})"
+                    )
+                )
+            ),
+        }
+        for t in topups
+    ]
+
+    candidate_orders = list(
+        db.scalars(
+            select(Order)
+            .where(
+                Order.customer_id == user_id,
+                Order.is_guest.is_(False),
+                Order.status.in_(("PAYMENT_CONFIRMED", "PLACED", "ACCEPTED")),
+                Order.payment_status.in_(("CONFIRMED", "PAID")),
+            )
+            .order_by(Order.created_at.desc())
+            .limit(20)
+        ).all()
+    )
+    order_ids = [o.id for o in candidate_orders]
+    blocked_ids = (
+        set(
+            db.scalars(
+                select(RefundTransaction.order_id).where(
+                    RefundTransaction.order_id.in_(order_ids),
+                    RefundTransaction.status.in_(("REFUND_PENDING", "REFUND_PROCESSING", "REFUNDED", "REFUND_FAILED")),
+                )
+            ).all()
+        )
+        if order_ids
+        else set()
+    )
+    order_rows = [
+        {
+            "id": str(o.id),
+            "order_number": o.order_number,
+            "status": o.status,
+            "payment_status": o.payment_status,
+            "payment_method": o.payment_method,
+            "total_amount": f"{_q2(o.total_amount):.2f}",
+            "wallet_amount_applied": f"{_q2(getattr(o, 'wallet_amount_applied', 0) or 0):.2f}",
+            "created_at": o.created_at.isoformat() if o.created_at else None,
+        }
+        for o in candidate_orders
+        if o.id not in blocked_ids
+    ]
+    return {
+        "wallet_balance": f"{bal:.2f}",
+        "topups": topup_rows,
+        "orders": order_rows,
+    }
+
+
+def auto_refund_wallet_topup(
+    db: Session,
+    *,
+    topup_id: UUID,
+    user_id: UUID,
+    reason: str = "Customer-initiated unspent top-up refund",
+) -> dict[str, Any]:
+    """Atomically debit an unspent confirmed Razorpay wallet top-up and refund it to source via Razorpay.
+
+    Caller MUST have already completed double verification (checkbox + 'REFUND' text + password check).
+    """
+    topup = db.scalar(select(WalletTopup).where(WalletTopup.id == topup_id).with_for_update())
+    if not topup:
+        raise HTTPException(status_code=404, detail="Wallet top-up record not found")
+    if topup.user_id != user_id:
+        raise HTTPException(status_code=403, detail="Not authorized to refund this wallet top-up")
+    if topup.status == "REFUNDED":
+        raise HTTPException(status_code=409, detail="This top-up has already been refunded")
+    if topup.status == "REFUND_PROCESSING":
+        raise HTTPException(status_code=409, detail="A refund for this top-up is already processing with Razorpay")
+    if topup.status != "CONFIRMED" or not topup.razorpay_payment_id:
+        raise HTTPException(status_code=409, detail="Only confirmed Razorpay top-ups can be auto-refunded")
+
+    amt = _q2(topup.amount)
+    debit_ref = f"topup_refund:{topup.id}"
+    rzp_payment_id = topup.razorpay_payment_id
+
+    # 1. Atomically debit wallet FIRST so funds can never be spent concurrently during Razorpay call
+    wallet, tx, created = debit_wallet(
+        db,
+        user_id=user_id,
+        amount=amt,
+        entry_type="refund",
+        reference=debit_ref,
+        description=f"Auto-refund of top-up {topup.razorpay_order_id} to original payment method",
+        metadata_json={"topup_id": str(topup.id), "razorpay_payment_id": rzp_payment_id, "reason": reason[:200]},
+    )
+    if not created:
+        raise HTTPException(status_code=409, detail="This top-up refund was already initiated")
+
+    topup.status = "REFUND_PROCESSING"
+    topup.failure_reason = None
+    record_audit_log(
+        db,
+        action="wallet.topup_refund_initiated",
+        entity_type="wallet_topup",
+        entity_id=str(topup.id),
+        actor_user_id=user_id,
+        details={"amount": str(amt), "razorpay_payment_id": rzp_payment_id, "reason": reason[:200]},
+    )
+    # Commit atomic debit BEFORE calling Razorpay so zero DB locks are held during network IO!
+    db.commit()
+
+    # 2. Execute refund on Razorpay
+    try:
+        resp = razorpay_gateway.create_refund(
+            provider_payment_id=rzp_payment_id,
+            amount=amt,
+            idempotency_key=debit_ref,
+            reason=reason[:200],
+            notes={"topup_id": str(topup.id), "user_id": str(user_id), "source": "wallet_auto_refund"},
+        )
+        gw_status = str(resp.get("status") or "pending").lower()
+        provider_refund_id = str(resp.get("provider_refund_id") or "")
+    except Exception as exc:
+        err_msg = str(exc)[:250]
+        is_timeout = any(
+            k in err_msg.lower()
+            for k in ("timeout", "timed out", "readtimeout", "connecttimeout", "connection aborted", "connection reset")
+        )
+        if is_timeout:
+            topup_upd = db.scalar(select(WalletTopup).where(WalletTopup.id == topup_id).with_for_update())
+            if topup_upd is not None:
+                topup_upd.failure_reason = f"Gateway timeout (reconciling): {err_msg}"[:255]
+                db.commit()
+            return {
+                "topup_id": str(topup_id),
+                "status": "REFUND_PROCESSING",
+                "amount": f"{amt:.2f}",
+                "provider_refund_id": None,
+                "message": "Razorpay timed out while responding. Your wallet balance is held safely while we verify refund status.",
+            }
+
+        # Definitive rejection: restore wallet balance atomically!
+        restore_ref = f"topup_refund_restore:{topup_id}"
+        credit_wallet(
+            db,
+            user_id=user_id,
+            amount=amt,
+            entry_type="refund",
+            reference=restore_ref,
+            description=f"Restored wallet balance after failed top-up refund ({topup_id})",
+            metadata_json={"error": err_msg},
+        )
+        topup_upd = db.scalar(select(WalletTopup).where(WalletTopup.id == topup_id).with_for_update())
+        if topup_upd is not None:
+            topup_upd.status = "CONFIRMED"
+            topup_upd.failure_reason = f"Refund failed: {err_msg}"[:255]
+        record_audit_log(
+            db,
+            action="wallet.topup_refund_failed_restored",
+            entity_type="wallet_topup",
+            entity_id=str(topup_id),
+            actor_user_id=user_id,
+            details={"amount": str(amt), "error": err_msg},
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=502,
+            detail=f"Razorpay could not process the refund ({err_msg}). Your wallet balance has been restored automatically.",
+        ) from exc
+
+    topup_upd = db.scalar(select(WalletTopup).where(WalletTopup.id == topup_id).with_for_update())
+    if gw_status == "processed":
+        final_status = "REFUNDED"
+        if topup_upd is not None:
+            topup_upd.status = "REFUNDED"
+            topup_upd.failure_reason = None
+    elif gw_status == "failed":
+        credit_wallet(
+            db,
+            user_id=user_id,
+            amount=amt,
+            entry_type="refund",
+            reference=f"topup_refund_restore:{topup_id}",
+            description=f"Restored wallet balance after gateway rejected refund ({topup_id})",
+        )
+        if topup_upd is not None:
+            topup_upd.status = "CONFIRMED"
+            topup_upd.failure_reason = "Gateway reported refund failed"
+        db.commit()
+        raise HTTPException(
+            status_code=502,
+            detail="Razorpay rejected the refund. Your wallet balance has been restored automatically.",
+        )
+    else:
+        final_status = "REFUND_PROCESSING"
+        if topup_upd is not None:
+            topup_upd.status = "REFUND_PROCESSING"
+
+    record_audit_log(
+        db,
+        action=f"wallet.topup_refund_{final_status.lower()}",
+        entity_type="wallet_topup",
+        entity_id=str(topup_id),
+        actor_user_id=user_id,
+        details={"amount": str(amt), "provider_refund_id": provider_refund_id, "status": final_status},
+    )
+    db.commit()
+    wallet_after = get_or_create_wallet(db, user_id, for_update=False)
+    return {
+        "topup_id": str(topup_id),
+        "status": final_status,
+        "amount": f"{amt:.2f}",
+        "provider_refund_id": provider_refund_id or None,
+        "wallet_balance": f"{_q2(wallet_after.balance):.2f}",
+        "message": (
+            f"₹{amt:.2f} refunded directly to your original payment method."
+            if final_status == "REFUNDED"
+            else f"₹{amt:.2f} refund submitted to Razorpay and is currently processing."
+        ),
+    }

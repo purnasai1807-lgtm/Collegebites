@@ -55,6 +55,15 @@ class RejectRefundIn(BaseModel):
     reason: str = Field(min_length=3, max_length=240)
 
 
+class SelfCancelAutoRefundIn(BaseModel):
+    order_id: UUID
+    method: str = Field(default="wallet", pattern="^(wallet|razorpay)$")
+    confirm_checked: bool
+    confirmation_text: str = Field(min_length=1, max_length=24)
+    password: str = Field(min_length=1, max_length=200)
+    reason: str = Field(default="Customer double-verified auto-refund before preparation", min_length=3, max_length=255)
+
+
 def _serialize_refund(r: RefundTransaction, order_number: Optional[str] = None) -> dict:
     return {
         "id": str(r.id),
@@ -138,6 +147,32 @@ def user_request_refund(
     out = _serialize_refund(refund, order.order_number if order else None)
     out["requires_admin_approval"] = True
     return out
+
+
+@router.post("/refunds/self-cancel-refund", status_code=201)
+def self_cancel_auto_refund_endpoint(
+    payload: SelfCancelAutoRefundIn,
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+):
+    """Double-verified automatic refund for a logged-in user's pre-preparation paid order."""
+    from app.core.security import verify_password
+
+    if not payload.confirm_checked:
+        raise HTTPException(status_code=400, detail="Please tick the confirmation checkbox to proceed.")
+    if payload.confirmation_text.strip().upper() != "REFUND":
+        raise HTTPException(status_code=400, detail="Type REFUND exactly to confirm this automatic refund.")
+    if not verify_password(payload.password, principal.user.password_hash):
+        raise HTTPException(status_code=403, detail="Account password verification failed. Refund cancelled.")
+    refund = srs.self_cancel_and_auto_refund_order(
+        db,
+        order_id=payload.order_id,
+        user_id=principal.user.id,
+        method=payload.method,
+        reason=payload.reason,
+    )
+    order = db.get(Order, refund.order_id)
+    return _serialize_refund(refund, order.order_number if order else None)
 
 
 @router.get("/refunds/my")

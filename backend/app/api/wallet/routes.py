@@ -1,7 +1,8 @@
 from typing import Optional
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -13,6 +14,7 @@ from app.core.permissions import (
     get_current_principal,
     require_roles,
 )
+from app.core.security import verify_password
 from app.integrations.razorpay_client import razorpay_gateway
 from app.schemas.wallet import (
     PendingRefundResolveIn,
@@ -98,6 +100,42 @@ def verify_wallet_topup(
         updated_at=wallet.updated_at,
     )
     return {"wallet": wallet_out, "topup": topup_out}
+
+
+class DoubleVerifiedTopupRefundIn(BaseModel):
+    confirm_checked: bool
+    confirmation_text: str = Field(min_length=1, max_length=24)
+    password: str = Field(min_length=1, max_length=200)
+    reason: str = Field(default="Customer double-verified unspent top-up refund", max_length=200)
+
+
+@router.get("/wallet/refundable-sources")
+def get_my_refundable_sources(
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+):
+    return wallet_service.list_refundable_wallet_sources(db, user_id=principal.user.id)
+
+
+@router.post("/wallet/topups/{topup_id}/refund")
+def refund_my_wallet_topup(
+    topup_id: UUID,
+    payload: DoubleVerifiedTopupRefundIn,
+    principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+):
+    if not payload.confirm_checked:
+        raise HTTPException(status_code=400, detail="Please tick the confirmation checkbox to proceed.")
+    if payload.confirmation_text.strip().upper() != "REFUND":
+        raise HTTPException(status_code=400, detail="Type REFUND exactly to confirm this automatic refund.")
+    if not verify_password(payload.password, principal.user.password_hash):
+        raise HTTPException(status_code=403, detail="Account password verification failed. Refund cancelled.")
+    return wallet_service.auto_refund_wallet_topup(
+        db,
+        topup_id=topup_id,
+        user_id=principal.user.id,
+        reason=payload.reason,
+    )
 
 
 @router.get("/admin/pending-refunds")

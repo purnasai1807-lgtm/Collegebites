@@ -663,3 +663,134 @@ def test_14_user_refund_request_cannot_self_approve_then_admin_approves(client, 
     assert app_res.json()["status"] == "REFUNDED"
     db_session.expire_all()
     assert wallet_service.get_or_create_wallet(db_session, student.id).balance == wallet_before + Decimal("110.00")
+
+
+def test_15_double_verified_topup_auto_refund_and_guards(client, db_session: Session):
+    from app.models.wallet import WalletTopup
+
+    student = db_session.scalar(select(User).where(User.email == "student@collegebites.edu"))
+    assert student is not None
+    student_headers = login_as(client, "student@collegebites.edu", "Student@12345")["headers"]
+
+    # Create a confirmed Razorpay top-up of INR 200
+    wallet = wallet_service.get_or_create_wallet(db_session, student.id, for_update=True)
+    wallet.balance = Decimal("200.00")
+    topup = WalletTopup(
+        wallet_id=wallet.id,
+        user_id=student.id,
+        amount=Decimal("200.00"),
+        currency="INR",
+        provider="razorpay",
+        razorpay_order_id="order_topup_auto_200",
+        razorpay_payment_id="pay_topup_auto_200",
+        status="CONFIRMED",
+    )
+    db_session.add(topup)
+    db_session.commit()
+    db_session.refresh(topup)
+
+    # Wrong password / missing double verification rejected
+    assert client.post(
+        f"/api/v1/wallet/topups/{topup.id}/refund",
+        json={"confirm_checked": False, "confirmation_text": "REFUND", "password": "Student@12345"},
+        headers=student_headers,
+    ).status_code == 400
+    assert client.post(
+        f"/api/v1/wallet/topups/{topup.id}/refund",
+        json={"confirm_checked": True, "confirmation_text": "NOPE", "password": "Student@12345"},
+        headers=student_headers,
+    ).status_code == 400
+    assert client.post(
+        f"/api/v1/wallet/topups/{topup.id}/refund",
+        json={"confirm_checked": True, "confirmation_text": "REFUND", "password": "WrongPassword!"},
+        headers=student_headers,
+    ).status_code == 403
+
+    # Gateway rejection restores wallet balance automatically
+    with patch.object(razorpay_gateway, "create_refund", side_effect=RuntimeError("Gateway rejected")):
+        fail_res = client.post(
+            f"/api/v1/wallet/topups/{topup.id}/refund",
+            json={"confirm_checked": True, "confirmation_text": "REFUND", "password": "Student@12345"},
+            headers=student_headers,
+        )
+    assert fail_res.status_code == 502
+    db_session.expire_all()
+    assert wallet_service.get_or_create_wallet(db_session, student.id).balance == Decimal("200.00")
+
+    # Successful double-verified refund debits wallet to 0.00 and marks topup REFUNDED
+    # Use fresh topup id since restore reference is unique per topup
+    topup2 = WalletTopup(
+        wallet_id=wallet.id,
+        user_id=student.id,
+        amount=Decimal("200.00"),
+        currency="INR",
+        provider="razorpay",
+        razorpay_order_id="order_topup_auto_200b",
+        razorpay_payment_id="pay_topup_auto_200b",
+        status="CONFIRMED",
+    )
+    db_session.add(topup2)
+    db_session.commit()
+    db_session.refresh(topup2)
+
+    ok_res = client.post(
+        f"/api/v1/wallet/topups/{topup2.id}/refund",
+        json={"confirm_checked": True, "confirmation_text": "REFUND", "password": "Student@12345"},
+        headers=student_headers,
+    )
+    assert ok_res.status_code == 200, ok_res.text
+    assert ok_res.json()["status"] == "REFUNDED"
+    db_session.expire_all()
+    assert wallet_service.get_or_create_wallet(db_session, student.id).balance == Decimal("0.00")
+
+
+def test_16_double_verified_pre_prep_order_auto_refund_and_preparing_blocked(client, db_session: Session):
+    canteen, item = _make_item(db_session, name="Master AutoCancel", slug="master-autocancel", stock=5, price="75.00")
+    student = db_session.scalar(select(User).where(User.email == "student@collegebites.edu"))
+    assert student is not None
+    order, _pay = _create_paid_user_order(db_session, user=student, canteen=canteen, item=item, qty=1, pay_suffix="auto75")
+    student_headers = login_as(client, "student@collegebites.edu", "Student@12345")["headers"]
+    wallet_before = wallet_service.get_or_create_wallet(db_session, student.id).balance
+
+    # Eligible sources includes this PLACED order
+    src = client.get("/api/v1/wallet/refundable-sources", headers=student_headers)
+    assert src.status_code == 200
+    assert any(o["id"] == str(order.id) for o in src.json()["orders"])
+
+    # Double-verified instant wallet refund cancels order, revokes token, credits wallet
+    res = client.post(
+        "/api/v1/refunds/self-cancel-refund",
+        json={
+            "order_id": str(order.id),
+            "method": "wallet",
+            "confirm_checked": True,
+            "confirmation_text": "REFUND",
+            "password": "Student@12345",
+        },
+        headers=student_headers,
+    )
+    assert res.status_code == 201, res.text
+    assert res.json()["status"] == "REFUNDED"
+    db_session.expire_all()
+    assert wallet_service.get_or_create_wallet(db_session, student.id).balance == wallet_before + Decimal("75.00")
+    refreshed_order = db_session.get(Order, order.id)
+    assert refreshed_order is not None and refreshed_order.status == "CANCELLED"
+    tok = db_session.scalar(select(PickupToken).where(PickupToken.order_id == order.id))
+    assert tok is not None and tok.status == "REVOKED"
+
+    # An order already in PREPARING status MUST be blocked (409)
+    order2, _pay2 = _create_paid_user_order(db_session, user=student, canteen=canteen, item=item, qty=1, pay_suffix="prep75")
+    order2.status = "PREPARING"
+    db_session.commit()
+    blk = client.post(
+        "/api/v1/refunds/self-cancel-refund",
+        json={
+            "order_id": str(order2.id),
+            "method": "wallet",
+            "confirm_checked": True,
+            "confirmation_text": "REFUND",
+            "password": "Student@12345",
+        },
+        headers=student_headers,
+    )
+    assert blk.status_code == 409
