@@ -945,3 +945,53 @@ def test_18_topup_refund_sync_and_non_razorpay_credit_blocked(client, db_session
         headers=student_headers,
     )
     assert blk.status_code == 409
+
+
+def test_19_canteen_manager_can_approve_and_resolve_refunds(client, db_session: Session):
+    from app.models.wallet import PendingRefund
+
+    canteen, item = _make_item(db_session, name="Master MgrItem", slug="master-mgr-item", stock=5, price="45.00")
+    student = db_session.scalar(select(User).where(User.email == "student@collegebites.edu"))
+    assert student is not None
+    order, pay = _create_paid_user_order(db_session, user=student, canteen=canteen, item=item, qty=1, pay_suffix="mgr45")
+
+    student_headers = login_as(client, "student@collegebites.edu", "Student@12345")["headers"]
+    mgr_headers = login_as(client, "manager@collegebites.edu", "Staff@12345")["headers"]
+
+    # Student submits refund request
+    req = client.post(
+        "/api/v1/refunds/request",
+        json={"order_id": str(order.id), "method": "wallet", "reason": "Quality issue"},
+        headers=student_headers,
+    )
+    assert req.status_code == 201, req.text
+    rf_id = req.json()["id"]
+
+    # Canteen Manager approves it successfully
+    app_res = client.post(f"/api/v1/admin/refunds/{rf_id}/approve", headers=mgr_headers)
+    assert app_res.status_code == 200, app_res.text
+    assert app_res.json()["status"] == "REFUNDED"
+
+    # Canteen Manager can also resolve a legacy PendingRefund for their canteen
+    pr = PendingRefund(
+        order_id=order.id,
+        payment_id=pay.id,
+        user_id=student.id,
+        amount=Decimal("45.00"),
+        currency="INR",
+        refund_reason_code="oversell",
+        refund_method="manual_staff",
+        status="FLAGGED_FOR_STAFF",
+        idempotency_key=f"mgr_pr_{order.id}",
+    )
+    db_session.add(pr)
+    db_session.commit()
+    db_session.refresh(pr)
+
+    resv = client.post(
+        f"/api/v1/admin/pending-refunds/{pr.id}/resolve",
+        json={"resolution_notes": "Manager confirmed resolution"},
+        headers=mgr_headers,
+    )
+    assert resv.status_code == 200, resv.text
+    assert resv.json()["status"] == "COMPLETED"

@@ -11,6 +11,7 @@ from app.core.permissions import (
     ROLE_COLLEGE_ADMIN,
     ROLE_SUPER_ADMIN,
     AuthenticatedPrincipal,
+    enforce_canteen_scope,
     get_current_principal,
     require_roles,
 )
@@ -188,9 +189,21 @@ def admin_list_pending_refunds(
 def admin_resolve_pending_refund(
     refund_id: UUID,
     payload: PendingRefundResolveIn,
-    principal: AuthenticatedPrincipal = Depends(require_roles(ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN)),
+    principal: AuthenticatedPrincipal = Depends(
+        require_roles(ROLE_SUPER_ADMIN, ROLE_COLLEGE_ADMIN, ROLE_CANTEEN_MANAGER)
+    ),
     db: Session = Depends(get_db),
 ):
+    from fastapi import HTTPException
+    from app.models.order import Order
+    from app.models.wallet import PendingRefund
+
+    pr_check = db.get(PendingRefund, refund_id)
+    if pr_check is None:
+        raise HTTPException(status_code=404, detail="Pending refund record not found")
+    ord_check = db.get(Order, pr_check.order_id)
+    if ord_check is not None:
+        enforce_canteen_scope(principal, ord_check.canteen_id)
     pr = refund_service.resolve_pending_refund(
         db,
         refund_id=refund_id,
